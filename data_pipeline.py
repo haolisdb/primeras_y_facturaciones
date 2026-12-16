@@ -17,6 +17,7 @@ try:
 except Exception:
     MADRID_TZ = timezone(timedelta(hours=1))
 
+CACHE_SCHEMA_VERSION = 2  # 升级数据结构后自动触发一次极速重建，避免旧缓存 KeyError
 CACHE_TTL_HOURS = 2
 FORCE_COOLDOWN_SEC = 15
 ROLLING_DAYS = 90
@@ -69,7 +70,6 @@ def to_madrid(dt: Optional[datetime]) -> Optional[datetime]:
     if dt is None:
         return None
     if dt.tzinfo is None:
-        # 兼容旧版服务器保存的无时区 UTC 时间戳，统一转为马德里时间
         return dt.replace(tzinfo=timezone.utc).astimezone(MADRID_TZ)
     return dt.astimezone(MADRID_TZ)
 
@@ -414,7 +414,11 @@ def save_payments_snapshot(payments_df: pd.DataFrame, sb_cfg: Optional[dict] = N
 def save_dashboard_cache(payload: dict, sb_cfg: Optional[dict] = None):
     os.makedirs(CACHE_DIR, exist_ok=True)
     tmp_path = DASHBOARD_CACHE_PATH + ".tmp"
-    bundle = {"updated_at": now_madrid(), "data": payload}
+    bundle = {
+        "schema_version": CACHE_SCHEMA_VERSION,
+        "updated_at": now_madrid(),
+        "data": payload,
+    }
     with open(tmp_path, "wb") as f:
         pickle.dump(bundle, f, protocol=pickle.HIGHEST_PROTOCOL)
     os.replace(tmp_path, DASHBOARD_CACHE_PATH)
@@ -430,7 +434,9 @@ def load_dashboard_cache(sb_cfg: Optional[dict] = None) -> Optional[dict]:
     try:
         with open(DASHBOARD_CACHE_PATH, "rb") as f:
             bundle = pickle.load(f)
-        if bundle and "updated_at" in bundle:
+        if not isinstance(bundle, dict) or bundle.get("schema_version") != CACHE_SCHEMA_VERSION:
+            return None
+        if "updated_at" in bundle:
             bundle["updated_at"] = to_madrid(bundle["updated_at"])
         return bundle
     except Exception:
@@ -507,6 +513,91 @@ def monthly_pivot_by_clinic(
     return out.sort_values(["clinic_name", "month"]).reset_index(drop=True)
 
 
+def scope_data_by_clinics(ds: dict, allowed_clinics: list[str]) -> dict:
+    """按允许访问的诊所实时裁剪全部指标，实现分店长级数据隔离。"""
+    if not allowed_clinics or "*" in allowed_clinics:
+        return ds
+
+    allowed = set(allowed_clinics)
+    clinics_tuple = tuple(sorted(allowed))
+
+    ing_cal = ds["ingresos_calendario"]
+    ing_cal = ing_cal[ing_cal["clinic_name"].isin(allowed)].copy()
+
+    pv_cal = ds["primera_calendario"]
+    pv_cal = pv_cal[pv_cal["clinic_name"].isin(allowed)].copy()
+
+    pf_cal = ds["primera_fact_cal"]
+    pf_cal = pf_cal[pf_cal["clinic_name"].isin(allowed)].copy()
+
+    wd_cli = ds["weekday_clinic"]
+    wd_cli = wd_cli[wd_cli["name"].isin(allowed)].copy()
+    wd_tot = wd_cli.groupby("weekdays", observed=False, as_index=False)["Primeras"].sum()
+
+    hr_cli = ds["horas_clinic"]
+    hr_cli = hr_cli[hr_cli["name"].isin(allowed)].copy()
+    hr_tot = hr_cli.groupby("hour", as_index=False)["Primeras"].sum()
+
+    whc = ds["weekday_horas_c"].copy()
+    keep_cols = ["weekday", "hour"] + [c for c in whc.columns if c in allowed]
+    whc = whc[keep_cols]
+    clinic_cols = [c for c in whc.columns if c not in ("weekday", "hour")]
+    wh_tot = whc[["weekday", "hour"]].copy()
+    wh_tot["Primeras"] = whc[clinic_cols].sum(axis=1) if clinic_cols else 0
+
+    pat_ref = ds["pacientes_referidor"]
+    pat_ref = pat_ref[pat_ref["clinic_name"].isin(allowed)].copy()
+
+    fact_ref = ds["facturacion_referidor"]
+    fact_ref = fact_ref[fact_ref["clinic_name"].isin(allowed)].copy()
+
+    fact_tp = ds["facturacion_tipo_paciente"]
+    fact_tp = fact_tp[fact_tp["clinic_name"].isin(allowed)].copy()
+
+    camp_cli = ds["eficiente_campana_ano_clinica"]
+    camp_cli = camp_cli[camp_cli["name"].isin(allowed)].copy()
+    camp_tot = camp_cli.groupby(["Año", "Mes", "Fecha"], as_index=False)["n"].sum() if not camp_cli.empty else ds["eficiente_campana_ano"].iloc[0:0].copy()
+
+    new_vs_ret = ds["new_vs_ret_daily"]
+    new_vs_ret = new_vs_ret[new_vs_ret["clinic_name"].isin(allowed)].copy()
+
+    cohort_agg = ds["cohort_agg"]
+    cohort_agg = cohort_agg[cohort_agg["clinic_name"].isin(allowed)].copy()
+
+    capt_cal = ds["captacion_calidad"]
+    capt_cal = capt_cal[capt_cal["clinic_name"].isin(allowed)].copy()
+
+    return {
+        "ingresos_calendario": ing_cal,
+        "primera_calendario": pv_cal,
+        "primera_fact_cal": pf_cal,
+        "ingresos_anual_total": annual_total(ing_cal, "Facturado", "effective_date"),
+        "primera_anual_total": annual_total(pv_cal, "n", "created_at"),
+        "ingresos_anual_clinica": annual_by_clinic(ing_cal, "Facturado", "effective_date"),
+        "primera_anual_clinica": annual_by_clinic(pv_cal, "n", "created_at"),
+        "ingresos_m_total": monthly_pivot(ing_cal, "Facturado", "effective_date"),
+        "primera_m_total": monthly_pivot(pv_cal, "n", "created_at"),
+        "primera_fact_m_total": monthly_pivot(pf_cal, "Facturado", "created_at"),
+        "ingresos_m_clinica": monthly_pivot_by_clinic(ing_cal, "Facturado", "effective_date", clinics=clinics_tuple),
+        "primera_m_clinica": monthly_pivot_by_clinic(pv_cal, "n", "created_at", clinics=clinics_tuple),
+        "primera_fact_m_clinica": monthly_pivot_by_clinic(pf_cal, "Facturado", "created_at", clinics=clinics_tuple),
+        "weekday": wd_tot,
+        "weekday_clinic": wd_cli,
+        "horas": hr_tot,
+        "horas_clinic": hr_cli,
+        "weekday_horas": wh_tot,
+        "weekday_horas_c": whc,
+        "pacientes_referidor": pat_ref,
+        "eficiente_campana_ano": camp_tot,
+        "eficiente_campana_ano_clinica": camp_cli,
+        "facturacion_referidor": fact_ref,
+        "facturacion_tipo_paciente": fact_tp,
+        "new_vs_ret_daily": new_vs_ret,
+        "cohort_agg": cohort_agg,
+        "captacion_calidad": capt_cal,
+    }
+
+
 def fetch_and_prepare_data(
     progress_cb: Optional[Callable[[str, float], None]] = None,
     headers: Optional[dict] = None,
@@ -573,7 +664,7 @@ def fetch_and_prepare_data(
         paced_wave_fetch(all_specs, headers=headers, batch_size=2, wave_interval=1.2, on_step=_on_step)
     )
 
-    step("Consolidando snapshots y calculando métricas...", 0.84)
+    step("Consolidando snapshots y calculando métricas...", 0.82)
 
     n_pat = len(patient_specs)
     n_pay = len(payment_specs)
@@ -605,13 +696,16 @@ def fetch_and_prepare_data(
         clinic_lookup["clinic_id"] = clinic_lookup["clinic_id"].astype("string")
 
     if patients.empty:
-        pacientes = pd.DataFrame(columns=["patient_id", "created_at", "clinic_id", "referidor", "clinic_name"])
+        pacientes = pd.DataFrame(columns=["patient_id", "created_at", "clinic_id", "referidor", "patient_type", "clinic_name"])
     else:
         pacientes = pd.DataFrame({
             "patient_id": patients["id"].astype("string"),
             "created_at": pd.to_datetime(patients["created_at"], errors="coerce"),
             "clinic_id": patients["clinic"].astype("string"),
             "referidor": patients["referrer.name"],
+            "patient_type": patients["patient_referrer.first_name"].apply(
+                lambda x: str(x) if pd.notna(x) and str(x) in ("UCAM", "O2", "LINEA DE PAGO") else "SDB"
+            ),
         }).merge(clinic_lookup, on="clinic_id", how="left")
         pacientes["clinic_name"] = [map_clinic(cid, fb) for cid, fb in zip(pacientes["clinic_id"], pacientes["clinic_name_raw"])]
 
@@ -749,6 +843,95 @@ def fetch_and_prepare_data(
         .sum()
     )
 
+    # ========================================================================
+    # 新增高级分析指标（新客vs老客、同期群LTV热力图、全链路流向与渠道质量）
+    # ========================================================================
+    step("Calculando análisis de cohortes, LTV y flujo de captación...", 0.88)
+
+    # 1. 新客营收 (建档<=90天) vs 老客复购/延续治疗 (>90天)
+    if ingresos_2018.empty:
+        new_vs_ret_daily = pd.DataFrame(columns=["effective_date", "clinic_name", "tipo_cliente", "amount"])
+    else:
+        pat_cd = pacientes[["patient_id", "created_date"]].drop_duplicates(subset=["patient_id"])
+        nvr = ingresos_2018.merge(pat_cd, on="patient_id", how="left")
+        nvr["days_since"] = (
+            pd.to_datetime(nvr["effective_date"]) - pd.to_datetime(nvr["created_date"])
+        ).dt.days
+        nvr["tipo_cliente"] = nvr["days_since"].apply(
+            lambda d: "Nuevos (<=90d)" if pd.notna(d) and 0 <= d <= 90 else "Recurrentes (>90d)"
+        )
+        new_vs_ret_daily = (
+            nvr.groupby(["effective_date", "clinic_name", "tipo_cliente"], as_index=False)["amount"]
+            .sum()
+        )
+
+    # 2. 同期群 LTV & 转化率 + 渠道流向与质量基础表
+    if pacientes_2018.empty:
+        cohort_agg = pd.DataFrame(columns=[
+            "cohort_year", "clinic_name", "n_patients", "n_paid",
+            "rev_0_1m", "rev_1_3m", "rev_3_6m", "rev_6_12m", "rev_12m_plus", "rev_total"
+        ])
+        captacion_calidad = pd.DataFrame(columns=[
+            "date", "clinic_name", "referidor", "patient_type", "convertido", "n_patients", "n_paid", "amount_total"
+        ])
+    else:
+        p_base = pacientes_2018[["patient_id", "created_date", "clinic_name", "referidor", "patient_type"]].copy()
+        p_base["referidor"] = ref_map(p_base["referidor"])
+        p_base["cohort_year"] = pd.to_datetime(p_base["created_date"]).dt.year
+
+        p_pay = p_base[["patient_id", "created_date"]].merge(pa_ing, on="patient_id", how="inner")
+        p_pay["diff_d"] = (
+            pd.to_datetime(p_pay["effective_date"]) - pd.to_datetime(p_pay["created_date"])
+        ).dt.days.fillna(0)
+        p_pay = p_pay[p_pay["diff_d"] >= 0]
+
+        p_pay["rev_0_1m"] = p_pay["amount"].where(p_pay["diff_d"] <= 30, 0.0)
+        p_pay["rev_1_3m"] = p_pay["amount"].where((p_pay["diff_d"] > 30) & (p_pay["diff_d"] <= 90), 0.0)
+        p_pay["rev_3_6m"] = p_pay["amount"].where((p_pay["diff_d"] > 90) & (p_pay["diff_d"] <= 180), 0.0)
+        p_pay["rev_6_12m"] = p_pay["amount"].where((p_pay["diff_d"] > 180) & (p_pay["diff_d"] <= 365), 0.0)
+        p_pay["rev_12m_plus"] = p_pay["amount"].where(p_pay["diff_d"] > 365, 0.0)
+
+        pat_rev = p_pay.groupby("patient_id", as_index=False).agg(
+            rev_0_1m=("rev_0_1m", "sum"),
+            rev_1_3m=("rev_1_3m", "sum"),
+            rev_3_6m=("rev_3_6m", "sum"),
+            rev_6_12m=("rev_6_12m", "sum"),
+            rev_12m_plus=("rev_12m_plus", "sum"),
+            rev_total=("amount", "sum"),
+        )
+
+        p_full = p_base.merge(pat_rev, on="patient_id", how="left").fillna({
+            "rev_0_1m": 0.0, "rev_1_3m": 0.0, "rev_3_6m": 0.0,
+            "rev_6_12m": 0.0, "rev_12m_plus": 0.0, "rev_total": 0.0,
+        })
+        p_full["has_paid"] = (p_full["rev_total"] > 0).astype(int)
+        p_full["convertido"] = p_full["has_paid"].map({1: "Con Pago", 0: "Sin Pago"})
+
+        cohort_agg = (
+            p_full.groupby(["cohort_year", "clinic_name"], as_index=False)
+            .agg(
+                n_patients=("patient_id", "count"),
+                n_paid=("has_paid", "sum"),
+                rev_0_1m=("rev_0_1m", "sum"),
+                rev_1_3m=("rev_1_3m", "sum"),
+                rev_3_6m=("rev_3_6m", "sum"),
+                rev_6_12m=("rev_6_12m", "sum"),
+                rev_12m_plus=("rev_12m_plus", "sum"),
+                rev_total=("rev_total", "sum"),
+            )
+            .sort_values(["cohort_year", "clinic_name"])
+        )
+
+        captacion_calidad = (
+            p_full.groupby(["created_date", "clinic_name", "referidor", "patient_type", "convertido"], as_index=False)
+            .agg(
+                n_patients=("patient_id", "count"),
+                n_paid=("has_paid", "sum"),
+                amount_total=("rev_total", "sum"),
+            )
+            .rename(columns={"created_date": "date"})
+        )
+
     result_dict = {
         "ingresos_calendario": ingresos_calendario,
         "primera_calendario": primera_calendario,
@@ -774,6 +957,9 @@ def fetch_and_prepare_data(
         "eficiente_campana_ano_clinica": eficiente_campana_ano_clinica,
         "facturacion_referidor": facturacion_referidor,
         "facturacion_tipo_paciente": facturacion_tipo_paciente,
+        "new_vs_ret_daily": new_vs_ret_daily,
+        "cohort_agg": cohort_agg,
+        "captacion_calidad": captacion_calidad,
     }
 
     step("Guardando snapshots en disco y Supabase...", 0.94)

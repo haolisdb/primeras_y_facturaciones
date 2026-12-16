@@ -1,0 +1,21 @@
+权限 Key	对应的图表内容
+"*" 或 role = "full"	全部内容 + 手动刷新数据按钮
+"anual_fact"	年度 KPI 营收卡片 + 年度营收柱状图
+"anual_pv"	年度 KPI 初诊卡片 + 年度初诊柱状图
+"mensual_fact"	月度营收折线图（总 + 分诊所）
+"mensual_fact_pv"	月度首诊归因营收折线图（总 + 分诊所）
+"mensual_pv"	月度初诊人数折线图（总 + 分诊所）
+"cal_fact"	每日营收日历热力图（3 家诊所）
+"cal_pv"	每日初诊日历热力图（3 家诊所）
+"cmp_pv"	周期对比：初诊人数
+"cmp_fact"	周期对比：营收金额
+"cmp_pv_ref"	周期对比：各外部渠道初诊堆叠图
+"cmp_fact_ref"	周期对比：各外部渠道营收堆叠图
+"ref_pv"	外部推荐人初诊占比饼图
+"campanas"	线上广告活动（Facebook / Internet / TikTok）趋势图
+"ref_fact_tipo"	按患者类型（UCAM / O2 / SDB）营收与人数饼图
+"frecuencia"	星期、小时、星期×小时分布图
+"ltv_cohortes"：新客 vs 老客复购 + 同期群 LTV & 转化率矩阵
+"calidad_canal"：渠道“量-质”四象限气泡图
+"sankey"：全链路 Sankey 流向图
+"export_excel"：导出 `.xlsx` 报表权限（`role = "full"` 默认拥有）

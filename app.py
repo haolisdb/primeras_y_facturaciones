@@ -1,4 +1,5 @@
 import hmac
+import io
 import json
 import threading
 from datetime import date, datetime
@@ -15,6 +16,7 @@ from data_pipeline import (
     get_supabase_cfg,
     load_dashboard_cache,
     now_madrid,
+    scope_data_by_clinics,
     to_madrid,
     today_madrid,
 )
@@ -24,22 +26,31 @@ from charts import (
     render_bar_timeline,
     render_calendar_heat,
     render_campaign_chart,
+    render_channel_bubble,
+    render_cohort_conversion,
+    render_cohort_ltv_heatmap,
     render_grouped_bar_timeline,
     render_monthly_lines_by_clinic,
     render_monthly_lines_multi,
+    render_new_vs_returning,
+    render_pace_gauge,
     render_period_compare_bar,
     render_pie,
     render_pie_timeline,
+    render_sankey,
     render_simple_bar,
     render_stacked_clinic_timeline,
     render_stacked_total,
+    render_weekday_hour_heatmap,
 )
 
 today = today_madrid()
 cur_year = today.year
 year_span = f"2018-{cur_year}"
 ytd_start = date(cur_year, 1, 1)
+mtd_start = date(cur_year, today.month, 1)
 prev_start = date(cur_year - 1, 1, 1)
+prev_mtd_start = date(cur_year - 1, today.month, 1)
 try:
     prev_end = today.replace(year=cur_year - 1)
 except ValueError:
@@ -220,12 +231,12 @@ html, body, [class*="css"] {
 }
 
 [data-baseweb="tab-list"] {
-  gap: 1.6rem;
+  gap: 1.4rem;
   border-bottom: 1px solid #CBD5E1;
   margin-bottom: 1rem;
 }
 [data-baseweb="tab"] {
-  font-size: 0.9rem;
+  font-size: 0.88rem;
   font-weight: 500;
   color: #64748B;
   padding: 10px 2px !important;
@@ -240,7 +251,7 @@ html, body, [class*="css"] {
   height: 2.5px !important;
 }
 
-.stButton > button {
+.stButton > button, .stDownloadButton > button {
   border-radius: 8px;
   font-weight: 500;
   font-size: 0.85rem;
@@ -280,7 +291,7 @@ html, body, [class*="css"] {
 
 
 # ============================================================================
-# 多用户角色权限体系
+# 多用户角色 & 分诊所权限体系
 # ============================================================================
 def get_auth_users() -> dict:
     try:
@@ -302,7 +313,6 @@ def check_auth() -> bool:
     users = get_auth_users()
     app_pwd = get_secret("APP_PASSWORD")
 
-    # 1. 已配置多用户表 [auth_users]
     if users:
         if st.session_state.get("authenticated") and st.session_state.get("user"):
             return True
@@ -327,16 +337,19 @@ def check_auth() -> bool:
                                 "name": str(u_cfg.get("name", u_clean)),
                                 "role": str(u_cfg.get("role", "limited")),
                                 "allowed": [str(x) for x in u_cfg.get("allowed", [])],
+                                "allowed_clinics": [str(x) for x in u_cfg.get("allowed_clinics", ["*"])],
                             }
                             st.rerun()
                     st.error("Usuario o contraseña incorrectos.")
         return False
 
-    # 2. 兼容单密码 APP_PASSWORD 模式（默认全权限）
     if app_pwd:
         if st.session_state.get("authenticated"):
             if "user" not in st.session_state:
-                st.session_state["user"] = {"username": "admin", "name": "Hao Li", "role": "full", "allowed": ["*"]}
+                st.session_state["user"] = {
+                    "username": "admin", "name": "Hao Li", "role": "full",
+                    "allowed": ["*"], "allowed_clinics": ["*"],
+                }
             return True
 
         st.markdown("<div style='height: 9vh;'></div>", unsafe_allow_html=True)
@@ -349,14 +362,19 @@ def check_auth() -> bool:
                 if st.button("Iniciar sesión", type="primary", use_container_width=True):
                     if hmac.compare_digest(pwd, app_pwd):
                         st.session_state["authenticated"] = True
-                        st.session_state["user"] = {"username": "admin", "name": "Hao Li", "role": "full", "allowed": ["*"]}
+                        st.session_state["user"] = {
+                            "username": "admin", "name": "Hao Li", "role": "full",
+                            "allowed": ["*"], "allowed_clinics": ["*"],
+                        }
                         st.rerun()
                     else:
                         st.error("Credenciales incorrectas.")
         return False
 
-    # 3. 未设置任何密码时默认允许
-    st.session_state["user"] = {"username": "admin", "name": "Hao Li", "role": "full", "allowed": ["*"]}
+    st.session_state["user"] = {
+        "username": "admin", "name": "Hao Li", "role": "full",
+        "allowed": ["*"], "allowed_clinics": ["*"],
+    }
     return True
 
 
@@ -490,6 +508,16 @@ def filter_by_date(df: pd.DataFrame, date_col: str, start_d: date, end_d: date) 
     return df[df[date_col].notna() & (df[date_col] >= start_d) & (df[date_col] <= end_d)]
 
 
+def build_excel_bytes(sheets: dict[str, pd.DataFrame]) -> bytes:
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        for name, df in sheets.items():
+            safe_name = name[:31]
+            df.to_excel(writer, sheet_name=safe_name, index=False)
+    buf.seek(0)
+    return buf.getvalue()
+
+
 # ============================================================================
 # 初始化或后台静默续期
 # ============================================================================
@@ -500,7 +528,7 @@ if state["data"] is not None:
 else:
     with st.container(border=True):
         st.markdown("#### Inicialización del Sistema")
-        st.caption("Descargando datos históricos desde Klinikare por primera vez. Las próximas cargas serán instantáneas.")
+        st.caption("Descargando datos desde Klinikare y construyendo modelo analítico. Las próximas cargas serán instantáneas.")
         prog = st.progress(0.0, text="Conectando con el servidor...")
         try:
             headers = get_api_headers()
@@ -522,7 +550,7 @@ else:
 
 
 # ============================================================================
-# 顶部企业级标题栏 + 马德里时间 + 局部自动刷新（所有用户均可手动刷新）
+# 顶部企业级标题栏（所有登录用户均可刷新）
 # ============================================================================
 if state["is_syncing"]:
     st.session_state["was_syncing"] = True
@@ -560,8 +588,10 @@ def render_header_bar():
         dot_cls = "dot-sync"
         status_text = "Sin datos"
 
+    allowed_clinics = current_user.get("allowed_clinics", ["*"])
+    scope_txt = "" if "*" in allowed_clinics else f" · {', '.join(allowed_clinics)}"
     user_badge_html = (
-        f'<div class="user-pill">Usuario: {current_user.get("name", "")}</div>'
+        f'<div class="user-pill">Usuario: {current_user.get("name", "")}{scope_txt}</div>'
         if auth_enabled else ""
     )
 
@@ -615,11 +645,13 @@ if state["last_error"]:
     else:
         st.warning("No se pudo completar la sincronización. Contacta con el administrador.")
 
-ds = state["data"]
+# 按当前登录用户的 allowed_clinics 实时隔离数据
+ds = scope_data_by_clinics(state["data"], current_user.get("allowed_clinics", ["*"]))
+visible_clinics = sorted(ds["ingresos_calendario"]["clinic_name"].unique()) if not ds["ingresos_calendario"].empty else ["CENTRAL", "LUCERO", "LEYVA"]
 
 
 # ============================================================================
-# 主导航模块（按权限渲染）
+# 主导航模块（8 大视图，含全新 LTV & Flujo）
 # ============================================================================
 tabs = st.tabs([
     "Anual",
@@ -629,56 +661,122 @@ tabs = st.tabs([
     "Comparativa de Periodos",
     "Referidores y Campañas",
     "Frecuencia Horaria",
+    "LTV, Retención y Flujo",
 ])
 
 
-# -------------------- 1. Anual --------------------
+# -------------------- 1. Anual (含精确同日同比 + MTD/YTD仪表盘 + Excel导出) --------------------
 with tabs[0]:
-    fact_df = ds["ingresos_anual_total"]
-    pv_df = ds["primera_anual_total"]
+    ing_cal = ds["ingresos_calendario"]
+    pv_cal = ds["primera_calendario"]
 
-    cur_fact = float(fact_df.loc[fact_df["year"] == cur_year, "Facturado"].sum())
-    prev_fact = float(fact_df.loc[fact_df["year"] == cur_year - 1, "Facturado"].sum())
-    if prev_fact:
-        pct_f = (cur_fact - prev_fact) / prev_fact * 100
-        delta_f_txt = f"{fmt_es_pct(pct_f)} vs {cur_year - 1}"
-        tone_f = "pos" if pct_f >= 0 else "neg"
-    else:
-        delta_f_txt, tone_f = "Sin comparativa previa", "neu"
+    cur_ytd_fact = float(filter_by_date(ing_cal, "effective_date", ytd_start, today)["Facturado"].sum())
+    prev_ytd_fact = float(filter_by_date(ing_cal, "effective_date", prev_start, prev_end)["Facturado"].sum())
+    cur_mtd_fact = float(filter_by_date(ing_cal, "effective_date", mtd_start, today)["Facturado"].sum())
+    prev_mtd_fact = float(filter_by_date(ing_cal, "effective_date", prev_mtd_start, prev_end)["Facturado"].sum())
 
-    cur_pv = int(pv_df.loc[pv_df["year"] == cur_year, "n"].sum())
-    prev_pv = int(pv_df.loc[pv_df["year"] == cur_year - 1, "n"].sum())
-    if prev_pv:
-        pct_p = (cur_pv - prev_pv) / prev_pv * 100
-        delta_p_txt = f"{fmt_es_pct(pct_p)} vs {cur_year - 1}"
-        tone_p = "pos" if pct_p >= 0 else "neg"
+    cur_ytd_pv = int(filter_by_date(pv_cal, "created_at", ytd_start, today)["n"].sum())
+    prev_ytd_pv = int(filter_by_date(pv_cal, "created_at", prev_start, prev_end)["n"].sum())
+    cur_mtd_pv = int(filter_by_date(pv_cal, "created_at", mtd_start, today)["n"].sum())
+    prev_mtd_pv = int(filter_by_date(pv_cal, "created_at", prev_mtd_start, prev_end)["n"].sum())
+
+    if prev_ytd_fact > 0:
+        pct_ytd_f = (cur_ytd_fact - prev_ytd_fact) / prev_ytd_fact * 100
+        delta_ytd_f = f"{fmt_es_pct(pct_ytd_f)} vs mismo periodo {cur_year - 1}"
+        tone_f = "pos" if pct_ytd_f >= 0 else "neg"
+        pace_ytd_f = cur_ytd_fact / prev_ytd_fact * 100
     else:
-        delta_p_txt, tone_p = "Sin comparativa previa", "neu"
+        delta_ytd_f, tone_f, pace_ytd_f = "Sin comparativa previa", "neu", 0.0
+
+    if prev_ytd_pv > 0:
+        pct_ytd_p = (cur_ytd_pv - prev_ytd_pv) / prev_ytd_pv * 100
+        delta_ytd_p = f"{fmt_es_pct(pct_ytd_p)} vs mismo periodo {cur_year - 1}"
+        tone_p = "pos" if pct_ytd_p >= 0 else "neg"
+        pace_ytd_p = cur_ytd_pv / prev_ytd_pv * 100
+    else:
+        delta_ytd_p, tone_p, pace_ytd_p = "Sin comparativa previa", "neu", 0.0
+
+    pace_mtd_f = (cur_mtd_fact / prev_mtd_fact * 100) if prev_mtd_fact > 0 else 0.0
+    pace_mtd_p = (cur_mtd_pv / prev_mtd_pv * 100) if prev_mtd_pv > 0 else 0.0
 
     k1, k2, k3, k4 = st.columns(4)
     with k1:
         if has_perm("anual_fact"):
-            render_kpi_card(f"Facturación {cur_year}", f"{fmt_es_int(cur_fact)} €", delta_f_txt, tone_f)
+            render_kpi_card(f"Facturación YTD {cur_year}", f"{fmt_es_int(cur_ytd_fact)} €", delta_ytd_f, tone_f)
         else:
-            render_kpi_card(f"Facturación {cur_year}", "Restringido", "Sin autorización", "neu")
+            render_kpi_card(f"Facturación YTD {cur_year}", "Restringido", "Sin autorización", "neu")
     with k2:
         if has_perm("anual_pv"):
-            render_kpi_card(f"Primeras Visitas {cur_year}", fmt_es_int(cur_pv), delta_p_txt, tone_p)
+            render_kpi_card(f"Primeras Visitas YTD {cur_year}", fmt_es_int(cur_ytd_pv), delta_ytd_p, tone_p)
         else:
-            render_kpi_card(f"Primeras Visitas {cur_year}", "Restringido", "Sin autorización", "neu")
+            render_kpi_card(f"Primeras Visitas YTD {cur_year}", "Restringido", "Sin autorización", "neu")
     with k3:
         if has_perm("anual_fact"):
-            render_kpi_card("Facturación Acumulada", f"{fmt_es_int(fact_df['Facturado'].sum())} €", f"Periodo {year_span}", "neu")
+            mtd_delta_f = f"{fmt_es_pct((cur_mtd_fact - prev_mtd_fact) / prev_mtd_fact * 100)} vs mes {cur_year - 1}" if prev_mtd_fact > 0 else "Mes en curso"
+            mtd_tone_f = "pos" if (prev_mtd_fact > 0 and cur_mtd_fact >= prev_mtd_fact) else ("neg" if prev_mtd_fact > 0 else "neu")
+            render_kpi_card(f"Facturación Mes Actual ({MONTHS_ES[today.month - 1]})", f"{fmt_es_int(cur_mtd_fact)} €", mtd_delta_f, mtd_tone_f)
         else:
-            render_kpi_card("Facturación Acumulada", "Restringido", "Sin autorización", "neu")
+            render_kpi_card("Facturación Mes Actual", "Restringido", "Sin autorización", "neu")
     with k4:
         if has_perm("anual_pv"):
-            render_kpi_card("Primeras Acumuladas", fmt_es_int(pv_df["n"].sum()), f"Periodo {year_span}", "neu")
+            mtd_delta_p = f"{fmt_es_pct((cur_mtd_pv - prev_mtd_pv) / prev_mtd_pv * 100)} vs mes {cur_year - 1}" if prev_mtd_pv > 0 else "Mes en curso"
+            mtd_tone_p = "pos" if (prev_mtd_pv > 0 and cur_mtd_pv >= prev_mtd_pv) else ("neg" if prev_mtd_pv > 0 else "neu")
+            render_kpi_card(f"Primeras Mes Actual ({MONTHS_ES[today.month - 1]})", fmt_es_int(cur_mtd_pv), mtd_delta_p, mtd_tone_p)
         else:
-            render_kpi_card("Primeras Acumuladas", "Restringido", "Sin autorización", "neu")
+            render_kpi_card("Primeras Mes Actual", "Restringido", "Sin autorización", "neu")
 
     st.markdown("<div style='height: 14px;'></div>", unsafe_allow_html=True)
 
+    # 同日同比达成率仪表盘 (100% = 与去年同期持平)
+    g1, g2, g3, g4 = st.columns(4)
+    with g1:
+        with st.container(border=True):
+            if has_perm("anual_fact"):
+                render_pace_gauge(pace_ytd_f, "Ritmo Facturación YTD", f"100% = {fmt_es_int(prev_ytd_fact)} €", "g_ytd_f")
+            else:
+                render_locked_card("Ritmo Facturación YTD")
+    with g2:
+        with st.container(border=True):
+            if has_perm("anual_fact"):
+                render_pace_gauge(pace_mtd_f, f"Ritmo Facturación {MONTHS_ES[today.month - 1]}", f"100% = {fmt_es_int(prev_mtd_fact)} €", "g_mtd_f")
+            else:
+                render_locked_card("Ritmo Facturación Mes")
+    with g3:
+        with st.container(border=True):
+            if has_perm("anual_pv"):
+                render_pace_gauge(pace_ytd_p, "Ritmo Primeras YTD", f"100% = {fmt_es_int(prev_ytd_pv)} visitas", "g_ytd_p")
+            else:
+                render_locked_card("Ritmo Primeras YTD")
+    with g4:
+        with st.container(border=True):
+            if has_perm("anual_pv"):
+                render_pace_gauge(pace_mtd_p, f"Ritmo Primeras {MONTHS_ES[today.month - 1]}", f"100% = {fmt_es_int(prev_mtd_pv)} visitas", "g_mtd_p")
+            else:
+                render_locked_card("Ritmo Primeras Mes")
+
+    # 一键导出 Excel 财务与运营汇总表
+    if has_perm("anual_fact") and (is_full_access() or has_perm("export_excel")):
+        _, exp_col = st.columns([5.2, 1.8])
+        with exp_col:
+            xlsx_bytes = build_excel_bytes({
+                "Anual_Facturacion": ds["ingresos_anual_total"],
+                "Anual_Primeras": ds["primera_anual_total"],
+                "Fact_Por_Clinica": ds["ingresos_anual_clinica"],
+                "PV_Por_Clinica": ds["primera_anual_clinica"],
+                "Mensual_Facturacion": ds["ingresos_m_total"],
+                "Mensual_Primeras": ds["primera_m_total"],
+                "Cohortes_LTV": ds["cohort_agg"],
+            })
+            st.download_button(
+                label="Descargar resumen Excel (.xlsx)",
+                data=xlsx_bytes,
+                file_name=f"Informe_Clinicas_{today.strftime('%Y%m%d')}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True,
+            )
+
+    fact_df = ds["ingresos_anual_total"]
+    pv_df = ds["primera_anual_total"]
     c1, c2 = st.columns(2)
     with c1:
         with st.container(border=True):
@@ -739,8 +837,8 @@ with tabs[1]:
 # -------------------- 3. Calendario Facturación --------------------
 with tabs[2]:
     if has_perm("cal_fact"):
-        fc_tabs = st.tabs(["Central", "Lucero", "Leyva"])
-        for tab, clinic in zip(fc_tabs, ["CENTRAL", "LUCERO", "LEYVA"]):
+        fc_tabs = st.tabs([c.title() for c in visible_clinics])
+        for tab, clinic in zip(fc_tabs, visible_clinics):
             with tab:
                 with st.container(border=True):
                     sub = ds["ingresos_calendario"]
@@ -753,8 +851,8 @@ with tabs[2]:
 # -------------------- 4. Calendario Primera Visita --------------------
 with tabs[3]:
     if has_perm("cal_pv"):
-        pc_tabs = st.tabs(["Central", "Lucero", "Leyva"])
-        for tab, clinic in zip(pc_tabs, ["CENTRAL", "LUCERO", "LEYVA"]):
+        pc_tabs = st.tabs([c.title() for c in visible_clinics])
+        for tab, clinic in zip(pc_tabs, visible_clinics):
             with tab:
                 with st.container(border=True):
                     sub = ds["primera_calendario"]
@@ -810,6 +908,15 @@ with tabs[4]:
                     r4 = st.date_input("Periodo 2:", value=(ytd_start, today), key="f_r2")
             if len(r3) == 2 and len(r4) == 2:
                 res = compare_sum_df(ds["ingresos_calendario"], "effective_date", "Facturado", r3, r4)
+                if is_full_access() or has_perm("export_excel"):
+                    res_export = res.copy()
+                    res_export["Diferencia"] = res_export["Periodo2"] - res_export["Periodo1"]
+                    st.download_button(
+                        label="Exportar comparativa a Excel (.xlsx)",
+                        data=build_excel_bytes({"Comparativa_Facturacion": res_export}),
+                        file_name=f"Comparativa_Facturacion_{today.strftime('%Y%m%d')}.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    )
                 c1, c2 = st.columns(2)
                 with c1:
                     with st.container(border=True):
@@ -910,15 +1017,18 @@ with tabs[5]:
             with c1:
                 with st.container(border=True):
                     render_campaign_chart(ds["eficiente_campana_ano"], "Campañas (FACEBOOK ADS, INTERNET, TIKTOK) - Total", "camp_tot")
-                with st.container(border=True):
-                    sub_lu = ds["eficiente_campana_ano_clinica"]
-                    render_campaign_chart(sub_lu[sub_lu["name"] == "LUCERO"], "Campañas (FACEBOOK ADS, INTERNET, TIKTOK) - LUCERO", "camp_luc")
+                if "LUCERO" in visible_clinics:
+                    with st.container(border=True):
+                        sub_lu = ds["eficiente_campana_ano_clinica"]
+                        render_campaign_chart(sub_lu[sub_lu["name"] == "LUCERO"], "Campañas (FACEBOOK ADS, INTERNET, TIKTOK) - LUCERO", "camp_luc")
             with c2:
                 sub_ce = ds["eficiente_campana_ano_clinica"]
-                with st.container(border=True):
-                    render_campaign_chart(sub_ce[sub_ce["name"] == "CENTRAL"], "Campañas (FACEBOOK ADS, INTERNET, TIKTOK) - CENTRAL", "camp_cen")
-                with st.container(border=True):
-                    render_campaign_chart(sub_ce[sub_ce["name"] == "LEYVA"], "Campañas (FACEBOOK ADS, INTERNET, TIKTOK) - LEYVA", "camp_ley")
+                if "CENTRAL" in visible_clinics:
+                    with st.container(border=True):
+                        render_campaign_chart(sub_ce[sub_ce["name"] == "CENTRAL"], "Campañas (FACEBOOK ADS, INTERNET, TIKTOK) - CENTRAL", "camp_cen")
+                if "LEYVA" in visible_clinics:
+                    with st.container(border=True):
+                        render_campaign_chart(sub_ce[sub_ce["name"] == "LEYVA"], "Campañas (FACEBOOK ADS, INTERNET, TIKTOK) - LEYVA", "camp_ley")
         else:
             with st.container(border=True):
                 render_locked_card("Rendimiento de Campañas")
@@ -949,11 +1059,14 @@ with tabs[5]:
                 render_locked_card("Facturación por Tipo de Paciente")
 
 
-# -------------------- 7. Frecuencia Horaria --------------------
+# -------------------- 7. Frecuencia Horaria (新增 星期×小时热力矩阵) --------------------
 with tabs[6]:
     if has_perm("frecuencia"):
-        fq_tabs = st.tabs(["Días de Semana", "Horas", "Días de Semana y Horas"])
+        fq_tabs = st.tabs(["Matriz Día × Hora", "Días de Semana", "Horas", "Días de Semana y Horas"])
         with fq_tabs[0]:
+            with st.container(border=True):
+                render_weekday_hour_heatmap(ds["weekday_horas"], "Mapa de Calor Semanal · Día vs Hora", "fq_heatmap")
+        with fq_tabs[1]:
             c1, c2 = st.columns(2)
             with c1:
                 with st.container(border=True):
@@ -963,7 +1076,7 @@ with tabs[6]:
                 with st.container(border=True):
                     render_pie_timeline(ds["weekday_clinic"], "name", "weekdays", "Primeras", "Primeras por Clínica y Días de Semana (2020 - Actual)",
                                         "fq_wd_c", rose=True, radius=["16%", "54%"], mode="rose")
-        with fq_tabs[1]:
+        with fq_tabs[2]:
             c1, c2 = st.columns(2)
             with c1:
                 with st.container(border=True):
@@ -971,7 +1084,7 @@ with tabs[6]:
             with c2:
                 with st.container(border=True):
                     render_bar_timeline(ds["horas_clinic"], "name", "hour", "Primeras", "Primeras por Clínica y Horas (2020 - Actual)", "fq_hr_c")
-        with fq_tabs[2]:
+        with fq_tabs[3]:
             with st.container(border=True):
                 render_bar_timeline(ds["weekday_horas"], "weekday", "hour", "Primeras",
                                     "Primeras por Días de Semana y Horas (2020 - Actual)", "fq_wd_hr", groups_order=DIAS_ES)
@@ -985,6 +1098,70 @@ with tabs[6]:
             render_locked_card("Frecuencia Horaria de Primeras Visitas")
 
 
+# -------------------- 8. 全新：LTV, Retención y Flujo --------------------
+with tabs[7]:
+    adv_tabs = st.tabs([
+        "Nuevos vs Recurrentes",
+        "Cohortes LTV y Conversión",
+        "Calidad por Canal (Burbuja)",
+        "Flujo de Captación (Sankey)",
+    ])
+
+    with adv_tabs[0]:
+        if has_perm("ltv_cohortes"):
+            with st.container(border=True):
+                render_new_vs_returning(ds["new_vs_ret_daily"], "Composición de Facturación · Pacientes Nuevos vs Recurrentes", "adv_nvr")
+        else:
+            with st.container(border=True):
+                render_locked_card("Ingresos Nuevos vs Recurrentes")
+
+    with adv_tabs[1]:
+        if has_perm("ltv_cohortes"):
+            c1, c2 = st.columns(2)
+            with c1:
+                with st.container(border=True):
+                    render_cohort_ltv_heatmap(ds["cohort_agg"], "Matriz de Cohortes · LTV Acumulado por Paciente", "adv_coh_ltv")
+            with c2:
+                with st.container(border=True):
+                    render_cohort_conversion(ds["cohort_agg"], "Tasa de Conversión a Pago y Ticket Medio por Cohorte", "adv_coh_conv")
+        else:
+            with st.container(border=True):
+                render_locked_card("Cohortes LTV y Conversión")
+
+    with adv_tabs[2]:
+        if has_perm("calidad_canal"):
+            with st.container(border=True):
+                f1, _ = st.columns([1, 2])
+                with f1:
+                    st.markdown('<div class="section-caption">Periodo de Análisis</div>', unsafe_allow_html=True)
+                    bub_range = st.date_input("Seleccionar Periodo:", value=(prev_start, today), key="bub_r")
+            if len(bub_range) == 2:
+                sub_b = filter_by_date(ds["captacion_calidad"], "date", bub_range[0], bub_range[1])
+                with st.container(border=True):
+                    render_channel_bubble(sub_b, "Matriz Volumen vs Calidad por Canal de Captación", "adv_bubble")
+        else:
+            with st.container(border=True):
+                render_locked_card("Calidad por Canal (Burbuja)")
+
+    with adv_tabs[3]:
+        if has_perm("sankey"):
+            with st.container(border=True):
+                st.markdown('<div class="section-caption">Parámetros del Flujo Sankey</div>', unsafe_allow_html=True)
+                f1, f2 = st.columns([1.4, 1])
+                with f1:
+                    sk_range = st.date_input("Seleccionar Periodo:", value=(ytd_start, today), key="sk_r")
+                with f2:
+                    sk_metric_lbl = st.radio("Métrica del Flujo:", ["Nº Pacientes", "Facturación (€)"], horizontal=True, key="sk_m")
+            if len(sk_range) == 2:
+                sub_s = filter_by_date(ds["captacion_calidad"], "date", sk_range[0], sk_range[1])
+                metric_col = "n_patients" if sk_metric_lbl == "Nº Pacientes" else "amount_total"
+                with st.container(border=True):
+                    render_sankey(sub_s, metric_col, f"Flujo de Captación y Conversión ({sk_metric_lbl})", f"adv_sankey_{metric_col}")
+        else:
+            with st.container(border=True):
+                render_locked_card("Flujo de Captación (Sankey)")
+
+
 # ============================================================================
 # 页脚署名
 # ============================================================================
@@ -995,3 +1172,71 @@ st.markdown(
     f'</div>',
     unsafe_allow_html=True,
 )
+```
+
+---
+
+### 5. 附带自动化预热：`sync_job.py` + GitHub Actions（可选，强烈推荐）
+
+在仓库根目录新建 `sync_job.py`：
+```python
+from data_pipeline import fetch_and_prepare_data
+
+if __name__ == "__main__":
+    fetch_and_prepare_data(
+        progress_cb=lambda msg, val: print(f"[{int(val * 100):3d}%] {msg}")
+    )
+```
+再新建 `.github/workflows/daily_sync.yml`（每天西班牙早上 08:00 自动把最新数据预热到 Supabase）：
+```yaml
+name: Daily Klinikare Sync
+
+on:
+  schedule:
+    - cron: "0 7 * * *" # UTC 07:00 = 马德里冬令时 08:00 / 夏令时 09:00
+  workflow_dispatch:
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - env:
+          KLINIKARE_ACCESS_KEY: ${{ secrets.KLINIKARE_ACCESS_KEY }}
+          KLINIKARE_SECRET_KEY: ${{ secrets.KLINIKARE_SECRET_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          SUPABASE_BUCKET: klinikare-cache
+        run: python sync_job.py
+```
+*(若启用此自动任务，记得在 GitHub 仓库的 `Settings -> Secrets and variables -> Actions` 里也填上那 4 个密钥即可。)*
+
+---
+
+### 6. 新版权限配置速查（含分诊所隔离 + 新图表权限）
+
+现在你在 Streamlit Secrets 的 `[auth_users]` 里还可以加上 **`allowed_clinics`**，比如给 Lucero 店长开一个专属账号：
+
+```toml
+[auth_users.haoli]
+password = "管理员密码"
+name = "Hao Li"
+role = "full"
+
+# 例：Lucero 分店经理（只看 Lucero 一家店的数据，且不开放导出 Excel）
+[auth_users.lucero_mgr]
+password = "店长密码"
+name = "Responsable Lucero"
+role = "limited"
+allowed_clinics = ["LUCERO"]
+allowed = [
+  "anual_fact", "anual_pv",
+  "mensual_fact", "mensual_pv",
+  "cal_fact", "cal_pv",
+  "cmp_pv", "cmp_fact",
+  "frecuencia", "sankey", "calidad_canal"
+]
