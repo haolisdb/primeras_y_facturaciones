@@ -6,42 +6,120 @@ from data_pipeline import MONTHS_ES, PALETTE
 
 FONT_CFG = {"fontFamily": "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"}
 
-EURO_JS = JsCode("(v)=>Number(v).toFixed(2).replace(/(\\d)(?=(\\d{3})+(?!\\d))/g,'$1,') + ' €'")
-
-EURO_LABEL_JS = JsCode("""
-function(p){
-  var v = (p && typeof p === 'object' && p.value !== undefined) ? Number(p.value) : Number(p);
-  if (isNaN(v)) return '';
-  if (Math.abs(v) >= 1000000) return (v / 1000000).toFixed(2).replace('.', ',') + 'M €';
-  if (Math.abs(v) >= 1000) return Math.round(v / 1000).toLocaleString('es-ES') + 'k €';
-  return Math.round(v) + ' €';
+# 西班牙格式：千分位点 . ，小数点逗号 ,
+EURO_JS = JsCode(r"""
+function(v){
+  var n = Number(v);
+  if (isNaN(n)) return '';
+  var p = n.toFixed(2).split('.');
+  p[0] = p[0].replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return p[0] + ',' + p[1] + ' €';
 }
 """)
 
-AXIS_EURO_JS = JsCode("""
+INT_JS = JsCode(r"""
 function(v){
-  v = Number(v);
+  var n = Number(v);
+  if (isNaN(n)) return '';
+  return Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+}
+""")
+
+EURO_LABEL_JS = JsCode(r"""
+function(p){
+  var v = (p && typeof p === 'object' && p.value !== undefined) ? Number(p.value) : Number(p);
   if (isNaN(v)) return '';
-  if (v === 0) return '0 €';
   if (Math.abs(v) >= 1000000) {
-    var m = v / 1000000;
+    return (v / 1000000).toFixed(2).replace('.', ',') + 'M €';
+  }
+  if (Math.abs(v) >= 1000) {
+    var k = Math.round(v / 1000).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+    return k + 'k €';
+  }
+  return Math.round(v).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.') + ' €';
+}
+""")
+
+AXIS_EURO_JS = JsCode(r"""
+function(v){
+  var n = Number(v);
+  if (isNaN(n)) return '';
+  if (n === 0) return '0 €';
+  if (Math.abs(n) >= 1000000) {
+    var m = n / 1000000;
     return (Number.isInteger(m) ? m.toFixed(0) : m.toFixed(1).replace('.', ',')) + 'M €';
   }
-  if (Math.abs(v) >= 1000) return Math.round(v / 1000).toLocaleString('es-ES') + 'k €';
-  return Math.round(v) + ' €';
+  if (Math.abs(n) >= 1000) {
+    return Math.round(n / 1000).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.') + 'k €';
+  }
+  return Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.') + ' €';
 }
 """)
 
-INT_LABEL_JS = JsCode("""
+INT_LABEL_JS = JsCode(r"""
 function(p){
   var v = (p && typeof p === 'object' && p.value !== undefined) ? Number(p.value) : Number(p);
-  return isNaN(v) ? '' : Math.round(v).toLocaleString('es-ES');
+  if (isNaN(v)) return '';
+  return Math.round(v).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
 }
 """)
 
-CAL_TOOLTIP_JS = JsCode(
-    "function(p){return '<b>Fecha:</b> ' + p.value[0] + '<br /><b>Valor:</b> ' + Number(p.value[1]).toLocaleString('es-ES');}"
-)
+CAL_TOOLTIP_EURO_JS = JsCode(r"""
+function(p){
+  var parts = Number(p.value[1]).toFixed(2).split('.');
+  parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return '<b>Fecha:</b> ' + p.value[0] + '<br/><b>Facturado:</b> ' + parts[0] + ',' + parts[1] + ' €';
+}
+""")
+
+CAL_TOOLTIP_INT_JS = JsCode(r"""
+function(p){
+  var v = Math.round(Number(p.value[1])).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return '<b>Fecha:</b> ' + p.value[0] + '<br/><b>Visitas:</b> ' + v;
+}
+""")
+
+PIE_INT_LBL_JS = JsCode(r"""
+function(p){
+  var v = Math.round(Number(p.value)).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  var pct = Number(p.percent).toFixed(1).replace('.', ',');
+  return p.name + ' (' + v + ')\n' + pct + '%';
+}
+""")
+
+PIE_ROSE_LBL_JS = JsCode(r"""
+function(p){
+  var v = Math.round(Number(p.value)).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  var pct = Number(p.percent).toFixed(1).replace('.', ',');
+  return p.name + ' ' + v + '\n' + pct + '%';
+}
+""")
+
+PIE_EURO_LBL_JS = JsCode(r"""
+function(p){
+  var parts = Number(p.value).toFixed(2).split('.');
+  parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  var pct = Number(p.percent).toFixed(1).replace('.', ',');
+  return p.name + ' (' + parts[0] + ',' + parts[1] + ' €)\n' + pct + '%';
+}
+""")
+
+PIE_TOOLTIP_EURO_JS = JsCode(r"""
+function(p){
+  var parts = Number(p.value).toFixed(2).split('.');
+  parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  var pct = Number(p.percent).toFixed(1).replace('.', ',');
+  return '<b>' + p.name + '</b><br/>' + parts[0] + ',' + parts[1] + ' € (' + pct + '%)';
+}
+""")
+
+PIE_TOOLTIP_INT_JS = JsCode(r"""
+function(p){
+  var v = Math.round(Number(p.value)).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  var pct = Number(p.percent).toFixed(1).replace('.', ',');
+  return '<b>' + p.name + '</b><br/>' + v + ' (' + pct + '%)';
+}
+""")
 
 
 def _clean_vals(series) -> list:
@@ -68,7 +146,7 @@ def _timeline_cfg(data_list: list) -> dict:
     }
 
 
-def render_calendar_heat(df: pd.DataFrame, date_col: str, val_col: str, title_sub: str, key: str):
+def render_calendar_heat(df: pd.DataFrame, date_col: str, val_col: str, title_sub: str, key: str, is_euro: bool = False):
     d = df.dropna(subset=[date_col, val_col]).copy()
     if d.empty:
         return _empty_msg()
@@ -115,7 +193,7 @@ def render_calendar_heat(df: pd.DataFrame, date_col: str, val_col: str, title_su
             "top": 8,
             "textStyle": {"fontSize": 15, "fontWeight": "bold", "color": "#1E293B"},
         },
-        "tooltip": {"trigger": "item", "formatter": CAL_TOOLTIP_JS},
+        "tooltip": {"trigger": "item", "formatter": CAL_TOOLTIP_EURO_JS if is_euro else CAL_TOOLTIP_INT_JS},
         "visualMap": {
             "min": 0,
             "max": max_val,
@@ -125,6 +203,7 @@ def render_calendar_heat(df: pd.DataFrame, date_col: str, val_col: str, title_su
             "left": 12,
             "itemWidth": 14,
             "itemHeight": 180,
+            "formatter": AXIS_EURO_JS if is_euro else INT_JS,
             "inRange": {"color": ["#FEF9C3", "#FDBA74", "#F97316", "#DC2626", "#991B1B"]},
         },
         "calendar": calendars,
@@ -137,17 +216,12 @@ def render_calendar_heat(df: pd.DataFrame, date_col: str, val_col: str, title_su
 def render_annual_bar(df: pd.DataFrame, xlab: str, ylab: str, title: str, val_col: str, key: str, is_euro: bool = False):
     if df.empty:
         return _empty_msg()
-    tooltip = {"trigger": "item"}
-    if is_euro:
-        tooltip["valueFormatter"] = EURO_JS
-
+    tooltip = {"trigger": "item", "valueFormatter": EURO_JS if is_euro else INT_JS}
     y_axis = {
         "type": "value",
         "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}},
-        "axisLabel": {"color": "#64748B", "fontSize": 11},
+        "axisLabel": {"color": "#64748B", "fontSize": 11, "formatter": AXIS_EURO_JS if is_euro else INT_JS},
     }
-    if is_euro:
-        y_axis["axisLabel"]["formatter"] = AXIS_EURO_JS
 
     option = {
         "textStyle": FONT_CFG,
@@ -197,17 +271,12 @@ def render_annual_bar_clinic(df: pd.DataFrame, xlab: str, ylab: str, title: str,
         vals = [None if y not in sub.index else round(float(sub.loc[y, val_col]), 2) for y in years]
         options.append({"series": [{"data": vals}]})
 
-    tooltip = {"trigger": "item"}
-    if is_euro:
-        tooltip["valueFormatter"] = EURO_JS
-
+    tooltip = {"trigger": "item", "valueFormatter": EURO_JS if is_euro else INT_JS}
     y_axis = {
         "type": "value",
         "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}},
-        "axisLabel": {"color": "#64748B", "fontSize": 11},
+        "axisLabel": {"color": "#64748B", "fontSize": 11, "formatter": AXIS_EURO_JS if is_euro else INT_JS},
     }
-    if is_euro:
-        y_axis["axisLabel"]["formatter"] = AXIS_EURO_JS
 
     option = {
         "baseOption": {
@@ -308,15 +377,13 @@ def render_monthly_lines_multi(df: pd.DataFrame, title: str, ylab: str, is_euro:
         "backgroundColor": "rgba(255,255,255,0.96)",
         "borderColor": "#E2E8F0",
         "textStyle": {"color": "#1E293B", "fontSize": 12},
+        "valueFormatter": EURO_JS if is_euro else INT_JS,
     }
     y_axis = {
         "type": "value",
         "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}},
-        "axisLabel": {"color": "#64748B", "fontSize": 11},
+        "axisLabel": {"color": "#64748B", "fontSize": 11, "formatter": AXIS_EURO_JS if is_euro else INT_JS},
     }
-    if is_euro:
-        tooltip["valueFormatter"] = EURO_JS
-        y_axis["axisLabel"]["formatter"] = AXIS_EURO_JS
 
     option = {
         "textStyle": FONT_CFG,
@@ -365,15 +432,13 @@ def render_monthly_lines_by_clinic(df: pd.DataFrame, title: str, ylab: str, is_e
         "backgroundColor": "rgba(255,255,255,0.96)",
         "borderColor": "#E2E8F0",
         "textStyle": {"color": "#1E293B", "fontSize": 12},
+        "valueFormatter": EURO_JS if is_euro else INT_JS,
     }
     y_axis = {
         "type": "value",
         "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}},
-        "axisLabel": {"color": "#64748B", "fontSize": 11},
+        "axisLabel": {"color": "#64748B", "fontSize": 11, "formatter": AXIS_EURO_JS if is_euro else INT_JS},
     }
-    if is_euro:
-        tooltip["valueFormatter"] = EURO_JS
-        y_axis["axisLabel"]["formatter"] = AXIS_EURO_JS
 
     option = {
         "baseOption": {
@@ -408,16 +473,25 @@ def render_monthly_lines_by_clinic(df: pd.DataFrame, title: str, ylab: str, is_e
     st_echarts(option, height="470px", key=key)
 
 
+def _pie_formatters(mode: str):
+    if mode == "euro":
+        return PIE_EURO_LBL_JS, PIE_TOOLTIP_EURO_JS
+    if mode == "rose":
+        return PIE_ROSE_LBL_JS, PIE_TOOLTIP_INT_JS
+    return PIE_INT_LBL_JS, PIE_TOOLTIP_INT_JS
+
+
 def render_pie(df: pd.DataFrame, name_col: str, val_col: str, title: str,
-               key: str, rose: bool = False, radius=None, formatter: str = "{b} ({c})\n{d}%"):
+               key: str, rose: bool = False, radius=None, mode: str = "int"):
     if df.empty:
         return _empty_msg()
+    lbl_js, tip_js = _pie_formatters(mode)
     data = [{"name": str(r[name_col]), "value": round(float(r[val_col]), 2)} for _, r in df.iterrows()]
     series_cfg = {
         "type": "pie",
         "center": ["50%", "54%"],
         "data": data,
-        "label": {"show": True, "formatter": formatter, "position": "outside", "fontSize": 11, "color": "#334155"},
+        "label": {"show": True, "formatter": lbl_js, "position": "outside", "fontSize": 11, "color": "#334155"},
         "labelLine": {"length": 12, "length2": 10},
         "labelLayout": {"hideOverlap": True},
     }
@@ -429,16 +503,17 @@ def render_pie(df: pd.DataFrame, name_col: str, val_col: str, title: str,
         "textStyle": FONT_CFG,
         "color": PALETTE,
         "title": {"text": title, "left": "center", "top": 6, "textStyle": {"fontSize": 14, "fontWeight": "600", "color": "#1E293B"}},
-        "tooltip": {"trigger": "item"},
+        "tooltip": {"trigger": "item", "formatter": tip_js},
         "series": [series_cfg],
     }
     st_echarts(option, height="460px", key=key)
 
 
 def render_pie_timeline(df: pd.DataFrame, group_col: str, name_col: str, val_col: str,
-                        title: str, key: str, rose: bool = False, radius=None, formatter: str = "{b} ({c})\n{d}%"):
+                        title: str, key: str, rose: bool = False, radius=None, mode: str = "int"):
     if df.empty:
         return _empty_msg()
+    lbl_js, tip_js = _pie_formatters(mode)
     groups = sorted(df[group_col].unique())
     options = []
     for g in groups:
@@ -449,7 +524,7 @@ def render_pie_timeline(df: pd.DataFrame, group_col: str, name_col: str, val_col
     series_tpl = {
         "type": "pie",
         "center": ["50%", "50%"],
-        "label": {"show": True, "formatter": formatter, "position": "outside", "fontSize": 11, "color": "#334155"},
+        "label": {"show": True, "formatter": lbl_js, "position": "outside", "fontSize": 11, "color": "#334155"},
         "labelLine": {"length": 10, "length2": 8},
         "labelLayout": {"hideOverlap": True},
     }
@@ -463,7 +538,7 @@ def render_pie_timeline(df: pd.DataFrame, group_col: str, name_col: str, val_col
             "timeline": _timeline_cfg([str(g) for g in groups]),
             "color": PALETTE,
             "title": {"text": title, "left": "center", "top": 6, "textStyle": {"fontSize": 14, "fontWeight": "600", "color": "#1E293B"}},
-            "tooltip": {"trigger": "item"},
+            "tooltip": {"trigger": "item", "formatter": tip_js},
             "series": [series_tpl],
         },
         "options": options,
@@ -478,10 +553,14 @@ def render_simple_bar(df: pd.DataFrame, x_col: str, y_col: str, title: str, key:
         "textStyle": FONT_CFG,
         "color": PALETTE,
         "title": {"text": title, "left": "center", "top": 6, "textStyle": {"fontSize": 14, "fontWeight": "600", "color": "#1E293B"}},
-        "tooltip": {"trigger": "axis"},
+        "tooltip": {"trigger": "axis", "valueFormatter": INT_JS},
         "grid": {"top": 58, "bottom": 30, "left": 25, "right": 20, "containLabel": True},
         "xAxis": {"type": "category", "data": [str(x) for x in df[x_col]], "axisLabel": {"interval": 0, "color": "#475569"}},
-        "yAxis": {"type": "value", "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}}},
+        "yAxis": {
+            "type": "value",
+            "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}},
+            "axisLabel": {"color": "#64748B", "fontSize": 11, "formatter": INT_JS},
+        },
         "series": [{"type": "bar", "data": _clean_vals(df[y_col]), "itemStyle": {"borderRadius": [4, 4, 0, 0]}}],
     }
     st_echarts(option, height="430px", key=key)
@@ -507,10 +586,14 @@ def render_bar_timeline(df: pd.DataFrame, group_col: str, x_col: str, y_col: str
             "timeline": _timeline_cfg([str(g) for g in groups]),
             "color": PALETTE,
             "title": {"text": title, "left": "center", "top": 6, "textStyle": {"fontSize": 14, "fontWeight": "600", "color": "#1E293B"}},
-            "tooltip": {"trigger": "axis"},
+            "tooltip": {"trigger": "axis", "valueFormatter": INT_JS},
             "grid": {"top": 58, "bottom": 68, "left": 25, "right": 20, "containLabel": True},
             "xAxis": {"type": "category", "data": [str(x) for x in x_cats], "axisLabel": {"interval": 0, "color": "#475569"}},
-            "yAxis": {"type": "value", "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}}},
+            "yAxis": {
+                "type": "value",
+                "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}},
+                "axisLabel": {"color": "#64748B", "fontSize": 11, "formatter": INT_JS},
+            },
             "series": [{"type": "bar", "itemStyle": {"borderRadius": [4, 4, 0, 0]}}],
         },
         "options": options,
@@ -541,11 +624,15 @@ def render_grouped_bar_timeline(df: pd.DataFrame, group_col: str, x_col: str, se
             "timeline": _timeline_cfg([str(g) for g in groups]),
             "color": PALETTE,
             "title": {"text": title, "left": "center", "top": 6, "textStyle": {"fontSize": 14, "fontWeight": "600", "color": "#1E293B"}},
-            "tooltip": {"trigger": "axis"},
+            "tooltip": {"trigger": "axis", "valueFormatter": INT_JS},
             "legend": {"show": True, "type": "plain", "top": 38, "left": "center"},
             "grid": {"top": 82, "bottom": 68, "left": 25, "right": 20, "containLabel": True},
             "xAxis": {"type": "category", "data": [str(x) for x in x_cats], "axisLabel": {"interval": 0, "color": "#475569"}},
-            "yAxis": {"type": "value", "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}}},
+            "yAxis": {
+                "type": "value",
+                "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}},
+                "axisLabel": {"color": "#64748B", "fontSize": 11, "formatter": INT_JS},
+            },
             "series": [{"name": str(col), "type": "bar"} for col in series_cols],
         },
         "options": options,
@@ -557,16 +644,12 @@ def render_period_compare_bar(cats: list[str], p1_vals: list[float], p2_vals: li
                               title: str, ylab: str, is_euro: bool, key: str):
     if not cats:
         return _empty_msg()
-    tooltip = {"trigger": "axis"}
+    tooltip = {"trigger": "axis", "valueFormatter": EURO_JS if is_euro else INT_JS}
     y_axis = {
         "type": "value",
         "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}},
-        "axisLabel": {"color": "#64748B", "fontSize": 11},
+        "axisLabel": {"color": "#64748B", "fontSize": 11, "formatter": AXIS_EURO_JS if is_euro else INT_JS},
     }
-    if is_euro:
-        tooltip["valueFormatter"] = EURO_JS
-        y_axis["axisLabel"]["formatter"] = AXIS_EURO_JS
-
     lbl_fmt = EURO_LABEL_JS if is_euro else INT_LABEL_JS
 
     option = {
@@ -608,16 +691,12 @@ def render_stacked_total(df: pd.DataFrame, title: str, ylab: str, is_euro: bool,
     cats = [c for c in ["Periodo 1", "Periodo 2"] if c in piv.index]
     piv = piv.reindex(cats)
 
-    tooltip = {"trigger": "axis"}
+    tooltip = {"trigger": "axis", "valueFormatter": EURO_JS if is_euro else INT_JS}
     y_axis = {
         "type": "value",
         "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}},
-        "axisLabel": {"color": "#64748B", "fontSize": 11},
+        "axisLabel": {"color": "#64748B", "fontSize": 11, "formatter": AXIS_EURO_JS if is_euro else INT_JS},
     }
-    if is_euro:
-        tooltip["valueFormatter"] = EURO_JS
-        y_axis["axisLabel"]["formatter"] = AXIS_EURO_JS
-
     lbl_fmt = EURO_LABEL_JS if is_euro else INT_LABEL_JS
 
     option = {
@@ -666,16 +745,12 @@ def render_stacked_clinic_timeline(df: pd.DataFrame, title: str, ylab: str, is_e
             s_list.append({"data": vals})
         options.append({"series": s_list})
 
-    tooltip = {"trigger": "axis"}
+    tooltip = {"trigger": "axis", "valueFormatter": EURO_JS if is_euro else INT_JS}
     y_axis = {
         "type": "value",
         "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}},
-        "axisLabel": {"color": "#64748B", "fontSize": 11},
+        "axisLabel": {"color": "#64748B", "fontSize": 11, "formatter": AXIS_EURO_JS if is_euro else INT_JS},
     }
-    if is_euro:
-        tooltip["valueFormatter"] = EURO_JS
-        y_axis["axisLabel"]["formatter"] = AXIS_EURO_JS
-
     lbl_fmt = EURO_LABEL_JS if is_euro else INT_LABEL_JS
 
     option = {
@@ -728,11 +803,15 @@ def render_campaign_chart(df: pd.DataFrame, title: str, key: str):
         "textStyle": FONT_CFG,
         "color": PALETTE,
         "title": {"text": title, "left": "center", "top": 4, "textStyle": {"fontSize": 14, "fontWeight": "600", "color": "#1E293B"}},
-        "tooltip": {"trigger": "axis", "backgroundColor": "rgba(255,255,255,0.96)", "borderColor": "#E2E8F0"},
+        "tooltip": {"trigger": "axis", "backgroundColor": "rgba(255,255,255,0.96)", "borderColor": "#E2E8F0", "valueFormatter": INT_JS},
         "legend": {"top": 34, "type": "plain", "left": "center", "itemGap": 12},
         "grid": {"top": 80, "bottom": 60, "left": 25, "right": 20, "containLabel": True},
         "xAxis": {"type": "category", "data": fechas},
-        "yAxis": {"type": "value", "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}}},
+        "yAxis": {
+            "type": "value",
+            "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}},
+            "axisLabel": {"color": "#64748B", "fontSize": 11, "formatter": INT_JS},
+        },
         "dataZoom": [{"height": 20, "bottom": 10}],
         "series": series,
     }

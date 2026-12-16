@@ -301,6 +301,10 @@ def fmt_es_int(val: float) -> str:
     return f"{round(val):,}".replace(",", ".")
 
 
+def fmt_es_pct(pct: float) -> str:
+    return f"{pct:+.1f}%".replace(".", ",")
+
+
 def render_kpi_card(label: str, value: str, delta_text: str, tone: str = "neu"):
     tone_cls = {"pos": "delta-pos", "neg": "delta-neg"}.get(tone, "delta-neu")
     html = (
@@ -410,7 +414,7 @@ with tabs[0]:
     prev_fact = float(fact_df.loc[fact_df["year"] == cur_year - 1, "Facturado"].sum())
     if prev_fact:
         pct_f = (cur_fact - prev_fact) / prev_fact * 100
-        delta_f_txt = f"{pct_f:+.1f}% vs {cur_year - 1}"
+        delta_f_txt = f"{fmt_es_pct(pct_f)} vs {cur_year - 1}"
         tone_f = "pos" if pct_f >= 0 else "neg"
     else:
         delta_f_txt, tone_f = "Sin comparativa previa", "neu"
@@ -419,7 +423,7 @@ with tabs[0]:
     prev_pv = int(pv_df.loc[pv_df["year"] == cur_year - 1, "n"].sum())
     if prev_pv:
         pct_p = (cur_pv - prev_pv) / prev_pv * 100
-        delta_p_txt = f"{pct_p:+.1f}% vs {cur_year - 1}"
+        delta_p_txt = f"{fmt_es_pct(pct_p)} vs {cur_year - 1}"
         tone_p = "pos" if pct_p >= 0 else "neg"
     else:
         delta_p_txt, tone_p = "Sin comparativa previa", "neu"
@@ -449,7 +453,7 @@ with tabs[0]:
             render_annual_bar_clinic(ds["primera_anual_clinica"], "Año", "Primeras visitas", "Primera Visita Anual por Clínica", "n", "anual_pv_cli", is_euro=False)
 
 
-# -------------------- 2. Mensual (改为上下全宽单列，曲线与图例完全展开) --------------------
+# -------------------- 2. Mensual --------------------
 with tabs[1]:
     m_tabs = st.tabs(["Facturación", "Facturación de Primeras", "Primera Visita"])
     with m_tabs[0]:
@@ -476,7 +480,7 @@ with tabs[2]:
         with tab:
             with st.container(border=True):
                 sub = ds["ingresos_calendario"]
-                render_calendar_heat(sub[sub["clinic_name"] == clinic], "effective_date", "Facturado", f"{clinic} · Facturado (€)", f"cal_f_{clinic}")
+                render_calendar_heat(sub[sub["clinic_name"] == clinic], "effective_date", "Facturado", f"{clinic} · Facturado (€)", f"cal_f_{clinic}", is_euro=True)
 
 
 # -------------------- 4. Calendario Primera Visita --------------------
@@ -486,10 +490,10 @@ with tabs[3]:
         with tab:
             with st.container(border=True):
                 sub = ds["primera_calendario"]
-                render_calendar_heat(sub[sub["clinic_name"] == clinic], "created_at", "n", f"{clinic} · Primera Visita", f"cal_pv_{clinic}")
+                render_calendar_heat(sub[sub["clinic_name"] == clinic], "created_at", "n", f"{clinic} · Primera Visita", f"cal_pv_{clinic}", is_euro=False)
 
 
-# -------------------- 5. Comparativa de Periodos (顶部横向筛选条 + 全宽双栏图表) --------------------
+# -------------------- 5. Comparativa de Periodos --------------------
 def compare_sum_df(df: pd.DataFrame, date_col: str, val_col: str, r1: tuple, r2: tuple) -> pd.DataFrame:
     d1 = filter_by_date(df, date_col, r1[0], r1[1]).groupby("clinic_name", as_index=False)[val_col].sum().rename(columns={val_col: "Periodo1"})
     d2 = filter_by_date(df, date_col, r2[0], r2[1]).groupby("clinic_name", as_index=False)[val_col].sum().rename(columns={val_col: "Periodo2"})
@@ -603,11 +607,11 @@ with tabs[5]:
             with c1:
                 with st.container(border=True):
                     tot = sub.groupby("referidor", as_index=False)["n"].sum()
-                    render_pie(tot, "referidor", "n", "Primeras Visitas por Referidor Externo", "pie_ref_tot", radius=["36%", "58%"])
+                    render_pie(tot, "referidor", "n", "Primeras Visitas por Referidor Externo", "pie_ref_tot", radius=["36%", "58%"], mode="int")
             with c2:
                 with st.container(border=True):
                     cli = sub.groupby(["clinic_name", "referidor"], as_index=False)["n"].sum()
-                    render_pie_timeline(cli, "clinic_name", "referidor", "n", "Primeras Visitas por Referidor Externo y Clínica", "pie_ref_cli", radius=["34%", "54%"])
+                    render_pie_timeline(cli, "clinic_name", "referidor", "n", "Primeras Visitas por Referidor Externo y Clínica", "pie_ref_cli", radius=["34%", "54%"], mode="int")
 
     with rc_tabs[1]:
         c1, c2 = st.columns(2)
@@ -638,12 +642,12 @@ with tabs[5]:
                     tot_amt = sub.groupby("patient_referrer.first_name", as_index=False)["amount"].sum()
                     tot_amt["amount"] = tot_amt["amount"].round(2)
                     render_pie(tot_amt, "patient_referrer.first_name", "amount", "Facturación por Tipo de Pacientes",
-                               "pie_tp_amt", radius=["36%", "58%"], formatter="{b} ({c} €)\n{d}%")
+                               "pie_tp_amt", radius=["36%", "58%"], mode="euro")
             with c2:
                 with st.container(border=True):
                     tot_cnt = sub.groupby("patient_referrer.first_name", as_index=False)["patient_id"].nunique().rename(columns={"patient_id": "patients"})
                     render_pie(tot_cnt, "patient_referrer.first_name", "patients", "Nº Pacientes Pagados por Tipo de Pacientes",
-                               "pie_tp_cnt", radius=["36%", "58%"])
+                               "pie_tp_cnt", radius=["36%", "58%"], mode="int")
 
 
 # -------------------- 7. Frecuencia Horaria --------------------
@@ -654,11 +658,11 @@ with tabs[6]:
         with c1:
             with st.container(border=True):
                 render_pie(ds["weekday"], "weekdays", "Primeras", "Primeras por Días de Semana (2020 - Actual)",
-                           "fq_wd", rose=True, radius=["16%", "58%"], formatter="{b} {c}\n{d}%")
+                           "fq_wd", rose=True, radius=["16%", "58%"], mode="rose")
         with c2:
             with st.container(border=True):
                 render_pie_timeline(ds["weekday_clinic"], "name", "weekdays", "Primeras", "Primeras por Clínica y Días de Semana (2020 - Actual)",
-                                    "fq_wd_c", rose=True, radius=["16%", "54%"], formatter="{b} {c}\n{d}%")
+                                    "fq_wd_c", rose=True, radius=["16%", "54%"], mode="rose")
     with fq_tabs[1]:
         c1, c2 = st.columns(2)
         with c1:
