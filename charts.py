@@ -5,7 +5,40 @@ from streamlit_echarts import JsCode, st_echarts
 from data_pipeline import MONTHS_ES, PALETTE
 
 FONT_CFG = {"fontFamily": "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"}
+
 EURO_JS = JsCode("(v)=>Number(v).toFixed(2).replace(/(\\d)(?=(\\d{3})+(?!\\d))/g,'$1,') + ' €'")
+
+EURO_LABEL_JS = JsCode("""
+function(p){
+  var v = (p && typeof p === 'object' && p.value !== undefined) ? Number(p.value) : Number(p);
+  if (isNaN(v)) return '';
+  if (Math.abs(v) >= 1000000) return (v / 1000000).toFixed(2).replace('.', ',') + 'M €';
+  if (Math.abs(v) >= 1000) return Math.round(v / 1000).toLocaleString('es-ES') + 'k €';
+  return Math.round(v) + ' €';
+}
+""")
+
+AXIS_EURO_JS = JsCode("""
+function(v){
+  v = Number(v);
+  if (isNaN(v)) return '';
+  if (v === 0) return '0 €';
+  if (Math.abs(v) >= 1000000) {
+    var m = v / 1000000;
+    return (Number.isInteger(m) ? m.toFixed(0) : m.toFixed(1).replace('.', ',')) + 'M €';
+  }
+  if (Math.abs(v) >= 1000) return Math.round(v / 1000).toLocaleString('es-ES') + 'k €';
+  return Math.round(v) + ' €';
+}
+""")
+
+INT_LABEL_JS = JsCode("""
+function(p){
+  var v = (p && typeof p === 'object' && p.value !== undefined) ? Number(p.value) : Number(p);
+  return isNaN(v) ? '' : Math.round(v).toLocaleString('es-ES');
+}
+""")
+
 CAL_TOOLTIP_JS = JsCode(
     "function(p){return '<b>Fecha:</b> ' + p.value[0] + '<br /><b>Valor:</b> ' + Number(p.value[1]).toLocaleString('es-ES');}"
 )
@@ -17,6 +50,22 @@ def _clean_vals(series) -> list:
 
 def _empty_msg():
     st.info("No hay datos disponibles para el criterio seleccionado.")
+
+
+def _timeline_cfg(data_list: list) -> dict:
+    return {
+        "axisType": "category",
+        "autoPlay": False,
+        "data": data_list,
+        "bottom": 8,
+        "left": 35,
+        "right": 35,
+        "lineStyle": {"color": "#CBD5E1"},
+        "controlStyle": {"color": "#1B4965", "borderColor": "#1B4965"},
+        "itemStyle": {"color": "#94A3B8"},
+        "checkpointStyle": {"color": "#1B4965", "borderColor": "#1B4965"},
+        "label": {"interval": 0, "color": "#475569", "fontSize": 11, "fontWeight": 500},
+    }
 
 
 def render_calendar_heat(df: pd.DataFrame, date_col: str, val_col: str, title_sub: str, key: str):
@@ -35,9 +84,9 @@ def render_calendar_heat(df: pd.DataFrame, date_col: str, val_col: str, title_su
         {
             "range": y,
             "cellSize": ["auto", 15],
-            "top": 75 + 152 * i,
-            "left": 70,
-            "right": 30,
+            "top": 100 + 155 * i,
+            "left": 60,
+            "right": 25,
             "itemStyle": {"borderWidth": 0.6, "borderColor": "#E2E8F0", "color": "#F8FAFC"},
             "splitLine": {"show": True, "lineStyle": {"color": "#94A3B8", "width": 1}},
             "yearLabel": {"show": True, "color": "#334155", "fontWeight": "bold", "fontSize": 13},
@@ -62,8 +111,8 @@ def render_calendar_heat(df: pd.DataFrame, date_col: str, val_col: str, title_su
         "textStyle": FONT_CFG,
         "title": {
             "text": f"Calendario Diario · {title_sub}",
-            "left": 15,
-            "top": 10,
+            "left": 12,
+            "top": 8,
             "textStyle": {"fontSize": 15, "fontWeight": "bold", "color": "#1E293B"},
         },
         "tooltip": {"trigger": "item", "formatter": CAL_TOOLTIP_JS},
@@ -72,41 +121,72 @@ def render_calendar_heat(df: pd.DataFrame, date_col: str, val_col: str, title_su
             "max": max_val,
             "calculable": True,
             "orient": "horizontal",
-            "top": 8,
-            "right": 25,
+            "top": 40,
+            "left": 12,
             "itemWidth": 14,
-            "itemHeight": 150,
+            "itemHeight": 180,
             "inRange": {"color": ["#FEF9C3", "#FDBA74", "#F97316", "#DC2626", "#991B1B"]},
         },
         "calendar": calendars,
         "series": series,
     }
-    height_px = max(450, 120 + 155 * len(years))
+    height_px = max(480, 145 + 158 * len(years))
     st_echarts(option, height=f"{height_px}px", key=key)
 
 
-def render_annual_bar(df: pd.DataFrame, xlab: str, ylab: str, title: str, val_col: str, key: str):
+def render_annual_bar(df: pd.DataFrame, xlab: str, ylab: str, title: str, val_col: str, key: str, is_euro: bool = False):
     if df.empty:
         return _empty_msg()
+    tooltip = {"trigger": "item"}
+    if is_euro:
+        tooltip["valueFormatter"] = EURO_JS
+
+    y_axis = {
+        "type": "value",
+        "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}},
+        "axisLabel": {"color": "#64748B", "fontSize": 11},
+    }
+    if is_euro:
+        y_axis["axisLabel"]["formatter"] = AXIS_EURO_JS
+
     option = {
         "textStyle": FONT_CFG,
         "color": PALETTE,
-        "title": {"text": title, "left": "center", "textStyle": {"fontSize": 14, "color": "#1E293B"}},
-        "tooltip": {"trigger": "item"},
-        "grid": {"top": 60, "bottom": 45, "left": 65, "right": 25, "containLabel": True},
-        "xAxis": {"type": "category", "name": xlab, "data": [str(y) for y in df["year"]]},
-        "yAxis": {"type": "value", "name": ylab, "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}}},
+        "title": {
+            "text": title,
+            "subtext": ylab,
+            "left": "center",
+            "top": 4,
+            "textStyle": {"fontSize": 14, "fontWeight": "600", "color": "#1E293B"},
+            "subtextStyle": {"fontSize": 11, "color": "#64748B"},
+        },
+        "tooltip": tooltip,
+        "grid": {"top": 68, "bottom": 30, "left": 20, "right": 20, "containLabel": True},
+        "xAxis": {
+            "type": "category",
+            "data": [str(y) for y in df["year"]],
+            "axisLabel": {"interval": 0, "color": "#475569", "fontSize": 11},
+        },
+        "yAxis": y_axis,
         "series": [{
             "type": "bar",
+            "barMaxWidth": 42,
             "data": _clean_vals(df[val_col]),
             "itemStyle": {"borderRadius": [6, 6, 0, 0]},
-            "label": {"show": True, "position": "top"},
+            "label": {
+                "show": True,
+                "position": "top",
+                "fontSize": 10.5,
+                "color": "#334155",
+                "formatter": EURO_LABEL_JS if is_euro else INT_LABEL_JS,
+            },
+            "labelLayout": {"hideOverlap": True},
         }],
     }
-    st_echarts(option, height="380px", key=key)
+    st_echarts(option, height="390px", key=key)
 
 
-def render_annual_bar_clinic(df: pd.DataFrame, xlab: str, ylab: str, title: str, val_col: str, key: str):
+def render_annual_bar_clinic(df: pd.DataFrame, xlab: str, ylab: str, title: str, val_col: str, key: str, is_euro: bool = False):
     if df.empty:
         return _empty_msg()
     clinics = sorted(df["name"].unique())
@@ -117,25 +197,56 @@ def render_annual_bar_clinic(df: pd.DataFrame, xlab: str, ylab: str, title: str,
         vals = [None if y not in sub.index else round(float(sub.loc[y, val_col]), 2) for y in years]
         options.append({"series": [{"data": vals}]})
 
+    tooltip = {"trigger": "item"}
+    if is_euro:
+        tooltip["valueFormatter"] = EURO_JS
+
+    y_axis = {
+        "type": "value",
+        "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}},
+        "axisLabel": {"color": "#64748B", "fontSize": 11},
+    }
+    if is_euro:
+        y_axis["axisLabel"]["formatter"] = AXIS_EURO_JS
+
     option = {
         "baseOption": {
             "textStyle": FONT_CFG,
-            "timeline": {"axisType": "category", "autoPlay": False, "data": clinics, "bottom": 8},
+            "timeline": _timeline_cfg(clinics),
             "color": PALETTE,
-            "title": {"text": title, "left": "center", "textStyle": {"fontSize": 14, "color": "#1E293B"}},
-            "tooltip": {"trigger": "item"},
-            "grid": {"top": 60, "bottom": 85, "left": 65, "right": 25, "containLabel": True},
-            "xAxis": {"type": "category", "name": xlab, "data": [str(y) for y in years]},
-            "yAxis": {"type": "value", "name": ylab, "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}}},
+            "title": {
+                "text": title,
+                "subtext": ylab,
+                "left": "center",
+                "top": 4,
+                "textStyle": {"fontSize": 14, "fontWeight": "600", "color": "#1E293B"},
+                "subtextStyle": {"fontSize": 11, "color": "#64748B"},
+            },
+            "tooltip": tooltip,
+            "grid": {"top": 68, "bottom": 68, "left": 20, "right": 20, "containLabel": True},
+            "xAxis": {
+                "type": "category",
+                "data": [str(y) for y in years],
+                "axisLabel": {"interval": 0, "color": "#475569", "fontSize": 11},
+            },
+            "yAxis": y_axis,
             "series": [{
                 "type": "bar",
+                "barMaxWidth": 42,
                 "itemStyle": {"borderRadius": [6, 6, 0, 0]},
-                "label": {"show": True, "position": "top"},
+                "label": {
+                    "show": True,
+                    "position": "top",
+                    "fontSize": 10.5,
+                    "color": "#334155",
+                    "formatter": EURO_LABEL_JS if is_euro else INT_LABEL_JS,
+                },
+                "labelLayout": {"hideOverlap": True},
             }],
         },
         "options": options,
     }
-    st_echarts(option, height="380px", key=key)
+    st_echarts(option, height="390px", key=key)
 
 
 def _styled_year_series_templates(cols: list[str]) -> list[dict]:
@@ -198,23 +309,40 @@ def render_monthly_lines_multi(df: pd.DataFrame, title: str, ylab: str, is_euro:
         "borderColor": "#E2E8F0",
         "textStyle": {"color": "#1E293B", "fontSize": 12},
     }
+    y_axis = {
+        "type": "value",
+        "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}},
+        "axisLabel": {"color": "#64748B", "fontSize": 11},
+    }
     if is_euro:
         tooltip["valueFormatter"] = EURO_JS
+        y_axis["axisLabel"]["formatter"] = AXIS_EURO_JS
 
     option = {
         "textStyle": FONT_CFG,
-        "title": {"text": title, "left": "center", "top": 4, "textStyle": {"fontSize": 15, "fontWeight": "600", "color": "#1E293B"}},
+        "title": {
+            "text": title,
+            "subtext": ylab,
+            "left": "center",
+            "top": 4,
+            "textStyle": {"fontSize": 15, "fontWeight": "600", "color": "#1E293B"},
+            "subtextStyle": {"fontSize": 11, "color": "#64748B"},
+        },
         "tooltip": tooltip,
-        "legend": {"show": True, "type": "scroll", "top": 34, "left": "center", "itemWidth": 18, "itemHeight": 8},
-        "grid": {"top": 78, "bottom": 30, "left": 20, "right": 25, "containLabel": True},
+        "legend": {
+            "show": True, "type": "plain", "top": 52, "left": "center",
+            "itemWidth": 18, "itemHeight": 8, "itemGap": 14,
+        },
+        "grid": {"top": 100, "bottom": 25, "left": 25, "right": 25, "containLabel": True},
         "xAxis": {
             "type": "category",
             "data": MONTHS_ES,
             "axisLine": {"lineStyle": {"color": "#CBD5E1"}},
             "axisTick": {"alignWithLabel": True},
+            "axisLabel": {"interval": 0, "color": "#475569", "fontSize": 11},
             "axisPointer": {"show": True, "type": "line", "lineStyle": {"color": "#94A3B8", "type": "dashed"}},
         },
-        "yAxis": {"type": "value", "name": ylab, "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}}},
+        "yAxis": y_axis,
         "series": series,
     }
     st_echarts(option, height="450px", key=key)
@@ -238,63 +366,77 @@ def render_monthly_lines_by_clinic(df: pd.DataFrame, title: str, ylab: str, is_e
         "borderColor": "#E2E8F0",
         "textStyle": {"color": "#1E293B", "fontSize": 12},
     }
+    y_axis = {
+        "type": "value",
+        "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}},
+        "axisLabel": {"color": "#64748B", "fontSize": 11},
+    }
     if is_euro:
         tooltip["valueFormatter"] = EURO_JS
+        y_axis["axisLabel"]["formatter"] = AXIS_EURO_JS
 
     option = {
         "baseOption": {
             "textStyle": FONT_CFG,
-            "timeline": {
-                "axisType": "category", "autoPlay": False, "data": clinics, "bottom": 8,
-                "lineStyle": {"color": "#CBD5E1"},
-                "controlStyle": {"color": "#1B4965", "borderColor": "#1B4965"},
-                "checkpointStyle": {"color": "#1B4965", "borderColor": "#1B4965"},
+            "timeline": _timeline_cfg(clinics),
+            "title": {
+                "text": title,
+                "subtext": ylab,
+                "left": "center",
+                "top": 4,
+                "textStyle": {"fontSize": 15, "fontWeight": "600", "color": "#1E293B"},
+                "subtextStyle": {"fontSize": 11, "color": "#64748B"},
             },
-            "title": {"text": title, "left": "center", "top": 4, "textStyle": {"fontSize": 15, "fontWeight": "600", "color": "#1E293B"}},
             "tooltip": tooltip,
-            "legend": {"show": True, "type": "scroll", "top": 34, "left": "center", "itemWidth": 18, "itemHeight": 8},
-            "grid": {"top": 78, "bottom": 75, "left": 20, "right": 25, "containLabel": True},
+            "legend": {
+                "show": True, "type": "plain", "top": 52, "left": "center",
+                "itemWidth": 18, "itemHeight": 8, "itemGap": 14,
+            },
+            "grid": {"top": 100, "bottom": 68, "left": 25, "right": 25, "containLabel": True},
             "xAxis": {
                 "type": "category", "data": MONTHS_ES,
                 "axisLine": {"lineStyle": {"color": "#CBD5E1"}},
                 "axisTick": {"alignWithLabel": True},
+                "axisLabel": {"interval": 0, "color": "#475569", "fontSize": 11},
                 "axisPointer": {"show": True, "type": "line", "lineStyle": {"color": "#94A3B8", "type": "dashed"}},
             },
-            "yAxis": {"type": "value", "name": ylab, "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}}},
+            "yAxis": y_axis,
             "series": templates,
         },
         "options": options,
     }
-    st_echarts(option, height="450px", key=key)
+    st_echarts(option, height="470px", key=key)
 
 
 def render_pie(df: pd.DataFrame, name_col: str, val_col: str, title: str,
-               key: str, rose: bool = False, radius=None, formatter: str = "{b} ({c}) \n {d}%"):
+               key: str, rose: bool = False, radius=None, formatter: str = "{b} ({c})\n{d}%"):
     if df.empty:
         return _empty_msg()
     data = [{"name": str(r[name_col]), "value": round(float(r[val_col]), 2)} for _, r in df.iterrows()]
     series_cfg = {
         "type": "pie",
+        "center": ["50%", "54%"],
         "data": data,
-        "label": {"show": True, "formatter": formatter, "position": "outside"},
+        "label": {"show": True, "formatter": formatter, "position": "outside", "fontSize": 11, "color": "#334155"},
+        "labelLine": {"length": 12, "length2": 10},
+        "labelLayout": {"hideOverlap": True},
     }
     if rose:
         series_cfg["roseType"] = "radius"
-    if radius:
-        series_cfg["radius"] = radius
+    series_cfg["radius"] = radius if radius else ["16%", "58%"]
 
     option = {
         "textStyle": FONT_CFG,
         "color": PALETTE,
-        "title": {"text": title, "left": "center"},
+        "title": {"text": title, "left": "center", "top": 6, "textStyle": {"fontSize": 14, "fontWeight": "600", "color": "#1E293B"}},
         "tooltip": {"trigger": "item"},
         "series": [series_cfg],
     }
-    st_echarts(option, height="450px", key=key)
+    st_echarts(option, height="460px", key=key)
 
 
 def render_pie_timeline(df: pd.DataFrame, group_col: str, name_col: str, val_col: str,
-                        title: str, key: str, rose: bool = False, radius=None, formatter: str = "{b} ({c}) \n {d}%"):
+                        title: str, key: str, rose: bool = False, radius=None, formatter: str = "{b} ({c})\n{d}%"):
     if df.empty:
         return _empty_msg()
     groups = sorted(df[group_col].unique())
@@ -304,24 +446,29 @@ def render_pie_timeline(df: pd.DataFrame, group_col: str, name_col: str, val_col
         options.append({
             "series": [{"data": [{"name": str(r[name_col]), "value": round(float(r[val_col]), 2)} for _, r in sub.iterrows()]}]
         })
-    series_tpl = {"type": "pie", "label": {"show": True, "formatter": formatter, "position": "outside"}}
+    series_tpl = {
+        "type": "pie",
+        "center": ["50%", "50%"],
+        "label": {"show": True, "formatter": formatter, "position": "outside", "fontSize": 11, "color": "#334155"},
+        "labelLine": {"length": 10, "length2": 8},
+        "labelLayout": {"hideOverlap": True},
+    }
     if rose:
         series_tpl["roseType"] = "radius"
-    if radius:
-        series_tpl["radius"] = radius
+    series_tpl["radius"] = radius if radius else ["16%", "54%"]
 
     option = {
         "baseOption": {
             "textStyle": FONT_CFG,
-            "timeline": {"axisType": "category", "autoPlay": False, "data": [str(g) for g in groups], "bottom": 8},
+            "timeline": _timeline_cfg([str(g) for g in groups]),
             "color": PALETTE,
-            "title": {"text": title, "left": "center"},
+            "title": {"text": title, "left": "center", "top": 6, "textStyle": {"fontSize": 14, "fontWeight": "600", "color": "#1E293B"}},
             "tooltip": {"trigger": "item"},
             "series": [series_tpl],
         },
         "options": options,
     }
-    st_echarts(option, height="450px", key=key)
+    st_echarts(option, height="460px", key=key)
 
 
 def render_simple_bar(df: pd.DataFrame, x_col: str, y_col: str, title: str, key: str):
@@ -330,14 +477,14 @@ def render_simple_bar(df: pd.DataFrame, x_col: str, y_col: str, title: str, key:
     option = {
         "textStyle": FONT_CFG,
         "color": PALETTE,
-        "title": {"text": title, "left": "center"},
+        "title": {"text": title, "left": "center", "top": 6, "textStyle": {"fontSize": 14, "fontWeight": "600", "color": "#1E293B"}},
         "tooltip": {"trigger": "axis"},
-        "grid": {"top": 60, "bottom": 40, "left": 55, "right": 20, "containLabel": True},
-        "xAxis": {"type": "category", "data": [str(x) for x in df[x_col]]},
+        "grid": {"top": 58, "bottom": 30, "left": 25, "right": 20, "containLabel": True},
+        "xAxis": {"type": "category", "data": [str(x) for x in df[x_col]], "axisLabel": {"interval": 0, "color": "#475569"}},
         "yAxis": {"type": "value", "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}}},
         "series": [{"type": "bar", "data": _clean_vals(df[y_col]), "itemStyle": {"borderRadius": [4, 4, 0, 0]}}],
     }
-    st_echarts(option, height="450px", key=key)
+    st_echarts(option, height="430px", key=key)
 
 
 def render_bar_timeline(df: pd.DataFrame, group_col: str, x_col: str, y_col: str, title: str, key: str, groups_order=None):
@@ -357,18 +504,18 @@ def render_bar_timeline(df: pd.DataFrame, group_col: str, x_col: str, y_col: str
     option = {
         "baseOption": {
             "textStyle": FONT_CFG,
-            "timeline": {"axisType": "category", "autoPlay": False, "data": [str(g) for g in groups], "bottom": 8},
+            "timeline": _timeline_cfg([str(g) for g in groups]),
             "color": PALETTE,
-            "title": {"text": title, "left": "center"},
+            "title": {"text": title, "left": "center", "top": 6, "textStyle": {"fontSize": 14, "fontWeight": "600", "color": "#1E293B"}},
             "tooltip": {"trigger": "axis"},
-            "grid": {"top": 60, "bottom": 85, "left": 55, "right": 20, "containLabel": True},
-            "xAxis": {"type": "category", "data": [str(x) for x in x_cats]},
+            "grid": {"top": 58, "bottom": 68, "left": 25, "right": 20, "containLabel": True},
+            "xAxis": {"type": "category", "data": [str(x) for x in x_cats], "axisLabel": {"interval": 0, "color": "#475569"}},
             "yAxis": {"type": "value", "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}}},
             "series": [{"type": "bar", "itemStyle": {"borderRadius": [4, 4, 0, 0]}}],
         },
         "options": options,
     }
-    st_echarts(option, height="450px", key=key)
+    st_echarts(option, height="440px", key=key)
 
 
 def render_grouped_bar_timeline(df: pd.DataFrame, group_col: str, x_col: str, series_cols: list[str], title: str, key: str, groups_order=None):
@@ -391,13 +538,13 @@ def render_grouped_bar_timeline(df: pd.DataFrame, group_col: str, x_col: str, se
     option = {
         "baseOption": {
             "textStyle": FONT_CFG,
-            "timeline": {"axisType": "category", "autoPlay": False, "data": [str(g) for g in groups], "bottom": 8},
+            "timeline": _timeline_cfg([str(g) for g in groups]),
             "color": PALETTE,
-            "title": {"text": title, "left": "center"},
+            "title": {"text": title, "left": "center", "top": 6, "textStyle": {"fontSize": 14, "fontWeight": "600", "color": "#1E293B"}},
             "tooltip": {"trigger": "axis"},
-            "legend": {"show": True, "top": 38},
-            "grid": {"top": 80, "bottom": 85, "left": 55, "right": 20, "containLabel": True},
-            "xAxis": {"type": "category", "data": [str(x) for x in x_cats]},
+            "legend": {"show": True, "type": "plain", "top": 38, "left": "center"},
+            "grid": {"top": 82, "bottom": 68, "left": 25, "right": 20, "containLabel": True},
+            "xAxis": {"type": "category", "data": [str(x) for x in x_cats], "axisLabel": {"interval": 0, "color": "#475569"}},
             "yAxis": {"type": "value", "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}}},
             "series": [{"name": str(col), "type": "bar"} for col in series_cols],
         },
@@ -411,25 +558,45 @@ def render_period_compare_bar(cats: list[str], p1_vals: list[float], p2_vals: li
     if not cats:
         return _empty_msg()
     tooltip = {"trigger": "axis"}
+    y_axis = {
+        "type": "value",
+        "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}},
+        "axisLabel": {"color": "#64748B", "fontSize": 11},
+    }
     if is_euro:
         tooltip["valueFormatter"] = EURO_JS
+        y_axis["axisLabel"]["formatter"] = AXIS_EURO_JS
+
+    lbl_fmt = EURO_LABEL_JS if is_euro else INT_LABEL_JS
+
     option = {
         "textStyle": FONT_CFG,
         "color": PALETTE,
-        "title": {"text": title, "left": "center"},
+        "title": {
+            "text": title,
+            "subtext": ylab,
+            "left": "center",
+            "top": 4,
+            "textStyle": {"fontSize": 14, "fontWeight": "600", "color": "#1E293B"},
+            "subtextStyle": {"fontSize": 11, "color": "#64748B"},
+        },
         "tooltip": tooltip,
-        "legend": {"top": 38},
-        "grid": {"top": 80, "bottom": 40, "left": 65, "right": 20, "containLabel": True},
-        "xAxis": {"type": "category", "data": cats},
-        "yAxis": {"type": "value", "name": ylab, "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}}},
+        "legend": {"top": 50, "type": "plain", "left": "center"},
+        "grid": {"top": 92, "bottom": 30, "left": 25, "right": 20, "containLabel": True},
+        "xAxis": {"type": "category", "data": cats, "axisLabel": {"interval": 0, "color": "#475569"}},
+        "yAxis": y_axis,
         "series": [
-            {"name": "Periodo1", "type": "bar", "data": [round(float(v), 2) for v in p1_vals],
-             "itemStyle": {"borderRadius": [6, 6, 0, 0]}, "label": {"show": True, "position": "top"}},
-            {"name": "Periodo2", "type": "bar", "data": [round(float(v), 2) for v in p2_vals],
-             "itemStyle": {"borderRadius": [6, 6, 0, 0]}, "label": {"show": True, "position": "top"}},
+            {"name": "Periodo 1", "type": "bar", "barMaxWidth": 45, "data": [round(float(v), 2) for v in p1_vals],
+             "itemStyle": {"borderRadius": [6, 6, 0, 0]},
+             "label": {"show": True, "position": "top", "fontSize": 11, "formatter": lbl_fmt},
+             "labelLayout": {"hideOverlap": True}},
+            {"name": "Periodo 2", "type": "bar", "barMaxWidth": 45, "data": [round(float(v), 2) for v in p2_vals],
+             "itemStyle": {"borderRadius": [6, 6, 0, 0]},
+             "label": {"show": True, "position": "top", "fontSize": 11, "formatter": lbl_fmt},
+             "labelLayout": {"hideOverlap": True}},
         ],
     }
-    st_echarts(option, height="420px", key=key)
+    st_echarts(option, height="430px", key=key)
 
 
 def render_stacked_total(df: pd.DataFrame, title: str, ylab: str, is_euro: bool, key: str):
@@ -440,27 +607,44 @@ def render_stacked_total(df: pd.DataFrame, title: str, ylab: str, is_euro: bool,
     piv = d.pivot(index="x", columns="referidor", values="valor").fillna(0)
     cats = [c for c in ["Periodo 1", "Periodo 2"] if c in piv.index]
     piv = piv.reindex(cats)
+
     tooltip = {"trigger": "axis"}
+    y_axis = {
+        "type": "value",
+        "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}},
+        "axisLabel": {"color": "#64748B", "fontSize": 11},
+    }
     if is_euro:
         tooltip["valueFormatter"] = EURO_JS
+        y_axis["axisLabel"]["formatter"] = AXIS_EURO_JS
+
+    lbl_fmt = EURO_LABEL_JS if is_euro else INT_LABEL_JS
 
     option = {
         "textStyle": FONT_CFG,
         "color": PALETTE,
-        "title": {"text": title, "left": "center"},
+        "title": {
+            "text": title,
+            "subtext": ylab,
+            "left": "center",
+            "top": 4,
+            "textStyle": {"fontSize": 14, "fontWeight": "600", "color": "#1E293B"},
+            "subtextStyle": {"fontSize": 11, "color": "#64748B"},
+        },
         "tooltip": tooltip,
-        "legend": {"top": 38, "type": "scroll"},
-        "grid": {"top": 80, "bottom": 40, "left": 60, "right": 25, "containLabel": True},
-        "xAxis": {"type": "category", "data": cats},
-        "yAxis": {"type": "value", "name": ylab, "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}}},
+        "legend": {"top": 52, "type": "plain", "left": "center", "itemGap": 10, "textStyle": {"fontSize": 11}},
+        "grid": {"top": 122, "bottom": 30, "left": 20, "right": 20, "containLabel": True},
+        "xAxis": {"type": "category", "data": cats, "axisLabel": {"interval": 0, "color": "#475569"}},
+        "yAxis": y_axis,
         "series": [
-            {"name": str(col), "type": "bar", "stack": "stack1",
+            {"name": str(col), "type": "bar", "stack": "stack1", "barMaxWidth": 90,
              "data": [round(float(v), 2) for v in piv[col].tolist()],
-             "label": {"show": True, "position": "inside"}}
+             "label": {"show": True, "position": "inside", "fontSize": 11, "formatter": lbl_fmt},
+             "labelLayout": {"hideOverlap": True}}
             for col in piv.columns
         ],
     }
-    st_echarts(option, height="450px", key=key)
+    st_echarts(option, height="490px", key=key)
 
 
 def render_stacked_clinic_timeline(df: pd.DataFrame, title: str, ylab: str, is_euro: bool, key: str):
@@ -483,25 +667,45 @@ def render_stacked_clinic_timeline(df: pd.DataFrame, title: str, ylab: str, is_e
         options.append({"series": s_list})
 
     tooltip = {"trigger": "axis"}
+    y_axis = {
+        "type": "value",
+        "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}},
+        "axisLabel": {"color": "#64748B", "fontSize": 11},
+    }
     if is_euro:
         tooltip["valueFormatter"] = EURO_JS
+        y_axis["axisLabel"]["formatter"] = AXIS_EURO_JS
+
+    lbl_fmt = EURO_LABEL_JS if is_euro else INT_LABEL_JS
 
     option = {
         "baseOption": {
             "textStyle": FONT_CFG,
-            "timeline": {"axisType": "category", "autoPlay": False, "data": clinics, "bottom": 8},
+            "timeline": _timeline_cfg(clinics),
             "color": PALETTE,
-            "title": {"text": title, "left": "center"},
+            "title": {
+                "text": title,
+                "subtext": ylab,
+                "left": "center",
+                "top": 4,
+                "textStyle": {"fontSize": 14, "fontWeight": "600", "color": "#1E293B"},
+                "subtextStyle": {"fontSize": 11, "color": "#64748B"},
+            },
             "tooltip": tooltip,
-            "legend": {"top": 38, "type": "scroll"},
-            "grid": {"top": 80, "bottom": 85, "left": 60, "right": 25, "containLabel": True},
-            "xAxis": {"type": "category", "data": cats},
-            "yAxis": {"type": "value", "name": ylab, "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}}},
-            "series": [{"name": str(r), "type": "bar", "stack": "stack1", "label": {"show": True, "position": "inside"}} for r in refs],
+            "legend": {"top": 52, "type": "plain", "left": "center", "itemGap": 10, "textStyle": {"fontSize": 11}},
+            "grid": {"top": 122, "bottom": 68, "left": 20, "right": 20, "containLabel": True},
+            "xAxis": {"type": "category", "data": cats, "axisLabel": {"interval": 0, "color": "#475569"}},
+            "yAxis": y_axis,
+            "series": [
+                {"name": str(r), "type": "bar", "stack": "stack1", "barMaxWidth": 90,
+                 "label": {"show": True, "position": "inside", "fontSize": 11, "formatter": lbl_fmt},
+                 "labelLayout": {"hideOverlap": True}}
+                for r in refs
+            ],
         },
         "options": options,
     }
-    st_echarts(option, height="450px", key=key)
+    st_echarts(option, height="490px", key=key)
 
 
 def render_campaign_chart(df: pd.DataFrame, title: str, key: str):
@@ -523,13 +727,13 @@ def render_campaign_chart(df: pd.DataFrame, title: str, key: str):
     option = {
         "textStyle": FONT_CFG,
         "color": PALETTE,
-        "title": {"text": title, "left": "center", "top": 4, "textStyle": {"fontSize": 14, "color": "#1E293B"}},
+        "title": {"text": title, "left": "center", "top": 4, "textStyle": {"fontSize": 14, "fontWeight": "600", "color": "#1E293B"}},
         "tooltip": {"trigger": "axis", "backgroundColor": "rgba(255,255,255,0.96)", "borderColor": "#E2E8F0"},
-        "legend": {"top": 32, "type": "scroll", "left": "center"},
-        "grid": {"top": 72, "bottom": 65, "left": 45, "right": 20, "containLabel": True},
+        "legend": {"top": 34, "type": "plain", "left": "center", "itemGap": 12},
+        "grid": {"top": 80, "bottom": 60, "left": 25, "right": 20, "containLabel": True},
         "xAxis": {"type": "category", "data": fechas},
         "yAxis": {"type": "value", "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}}},
         "dataZoom": [{"height": 20, "bottom": 10}],
         "series": series,
     }
-    st_echarts(option, height="420px", key=key)
+    st_echarts(option, height="430px", key=key)

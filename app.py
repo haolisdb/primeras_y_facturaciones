@@ -72,7 +72,7 @@ html, body, [class*="css"] {
 .block-container {
   padding-top: 1.25rem !important;
   padding-bottom: 2.5rem !important;
-  max-width: 1480px;
+  max-width: 1500px;
 }
 
 .exec-header {
@@ -208,7 +208,7 @@ html, body, [class*="css"] {
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: #64748B;
-  margin-bottom: 8px;
+  margin-bottom: 6px;
 }
 </style>
 """, unsafe_allow_html=True)
@@ -439,43 +439,34 @@ with tabs[0]:
     c1, c2 = st.columns(2)
     with c1:
         with st.container(border=True):
-            render_annual_bar(fact_df, "Año", "Facturado (€)", "Facturado Total Anual", "Facturado", "anual_fact_tot")
+            render_annual_bar(fact_df, "Año", "Facturado (€)", "Facturado Total Anual", "Facturado", "anual_fact_tot", is_euro=True)
         with st.container(border=True):
-            render_annual_bar(pv_df, "Año", "Primera Visita", "Primera Visita Total por Año", "n", "anual_pv_tot")
+            render_annual_bar(pv_df, "Año", "Primeras visitas", "Primera Visita Total por Año", "n", "anual_pv_tot", is_euro=False)
     with c2:
         with st.container(border=True):
-            render_annual_bar_clinic(ds["ingresos_anual_clinica"], "Año", "Facturado (€)", "Facturado Anual por Clínica", "Facturado", "anual_fact_cli")
+            render_annual_bar_clinic(ds["ingresos_anual_clinica"], "Año", "Facturado (€)", "Facturado Anual por Clínica", "Facturado", "anual_fact_cli", is_euro=True)
         with st.container(border=True):
-            render_annual_bar_clinic(ds["primera_anual_clinica"], "Año", "Primera Visita", "Primera Visita Anual por Clínica", "n", "anual_pv_cli")
+            render_annual_bar_clinic(ds["primera_anual_clinica"], "Año", "Primeras visitas", "Primera Visita Anual por Clínica", "n", "anual_pv_cli", is_euro=False)
 
 
-# -------------------- 2. Mensual --------------------
+# -------------------- 2. Mensual (改为上下全宽单列，曲线与图例完全展开) --------------------
 with tabs[1]:
     m_tabs = st.tabs(["Facturación", "Facturación de Primeras", "Primera Visita"])
     with m_tabs[0]:
-        c1, c2 = st.columns(2)
-        with c1:
-            with st.container(border=True):
-                render_monthly_lines_multi(ds["ingresos_m_total"], "Facturado Total por Mes", "Facturado (€)", True, "m_fact_tot")
-        with c2:
-            with st.container(border=True):
-                render_monthly_lines_by_clinic(ds["ingresos_m_clinica"], "Facturado Mensual por Clínica", "Facturado (€)", True, "m_fact_cli")
+        with st.container(border=True):
+            render_monthly_lines_multi(ds["ingresos_m_total"], "Facturado Total por Mes", "Facturado (€)", True, "m_fact_tot")
+        with st.container(border=True):
+            render_monthly_lines_by_clinic(ds["ingresos_m_clinica"], "Facturado Mensual por Clínica", "Facturado (€)", True, "m_fact_cli")
     with m_tabs[1]:
-        c1, c2 = st.columns(2)
-        with c1:
-            with st.container(border=True):
-                render_monthly_lines_multi(ds["primera_fact_m_total"], "Facturado Total de Primeras por Mes", "Facturado (€)", True, "m_pf_tot")
-        with c2:
-            with st.container(border=True):
-                render_monthly_lines_by_clinic(ds["primera_fact_m_clinica"], "Facturado de Primeras Mensual por Clínica", "Facturado (€)", True, "m_pf_cli")
+        with st.container(border=True):
+            render_monthly_lines_multi(ds["primera_fact_m_total"], "Facturado Total de Primeras por Mes", "Facturado (€)", True, "m_pf_tot")
+        with st.container(border=True):
+            render_monthly_lines_by_clinic(ds["primera_fact_m_clinica"], "Facturado de Primeras Mensual por Clínica", "Facturado (€)", True, "m_pf_cli")
     with m_tabs[2]:
-        c1, c2 = st.columns(2)
-        with c1:
-            with st.container(border=True):
-                render_monthly_lines_multi(ds["primera_m_total"], "Primera Visita Total por Mes", "Primera Visita", False, "m_pv_tot")
-        with c2:
-            with st.container(border=True):
-                render_monthly_lines_by_clinic(ds["primera_m_clinica"], "Primera Visita Mensual por Clínica", "Primera Visita", False, "m_pv_cli")
+        with st.container(border=True):
+            render_monthly_lines_multi(ds["primera_m_total"], "Primera Visita Total por Mes", "Primeras visitas", False, "m_pv_tot")
+        with st.container(border=True):
+            render_monthly_lines_by_clinic(ds["primera_m_clinica"], "Primera Visita Mensual por Clínica", "Primeras visitas", False, "m_pv_cli")
 
 
 # -------------------- 3. Calendario Facturación --------------------
@@ -498,7 +489,7 @@ with tabs[3]:
                 render_calendar_heat(sub[sub["clinic_name"] == clinic], "created_at", "n", f"{clinic} · Primera Visita", f"cal_pv_{clinic}")
 
 
-# -------------------- 5. Comparativa de Periodos --------------------
+# -------------------- 5. Comparativa de Periodos (顶部横向筛选条 + 全宽双栏图表) --------------------
 def compare_sum_df(df: pd.DataFrame, date_col: str, val_col: str, r1: tuple, r2: tuple) -> pd.DataFrame:
     d1 = filter_by_date(df, date_col, r1[0], r1[1]).groupby("clinic_name", as_index=False)[val_col].sum().rename(columns={val_col: "Periodo1"})
     d2 = filter_by_date(df, date_col, r2[0], r2[1]).groupby("clinic_name", as_index=False)[val_col].sum().rename(columns={val_col: "Periodo2"})
@@ -510,51 +501,52 @@ with tabs[4]:
     ps_tabs = st.tabs(["Primera Visita", "Facturación", "Primeras por Referidor Externo", "Facturación por Referidor Externo"])
 
     with ps_tabs[0]:
-        col_f, col_c = st.columns([1, 3.2])
-        with col_f:
-            with st.container(border=True):
-                st.markdown('<div class="section-caption">Parámetros de Comparativa</div>', unsafe_allow_html=True)
+        with st.container(border=True):
+            st.markdown('<div class="section-caption">Parámetros de Comparativa</div>', unsafe_allow_html=True)
+            f1, f2 = st.columns(2)
+            with f1:
                 r1 = st.date_input("Periodo 1:", value=(prev_start, prev_end), key="pv_r1")
+            with f2:
                 r2 = st.date_input("Periodo 2:", value=(ytd_start, today), key="pv_r2")
         if len(r1) == 2 and len(r2) == 2:
             res = compare_sum_df(ds["primera_calendario"], "created_at", "n", r1, r2)
-            with col_c:
-                c1, c2 = st.columns(2)
-                with c1:
-                    with st.container(border=True):
-                        render_period_compare_bar(["Total Clínicas"], [res["Periodo1"].sum()], [res["Periodo2"].sum()],
-                                                  "Comparación Total de Primeras Visitas", "Primeras Visitas", False, "cmp_pv_tot")
-                with c2:
-                    with st.container(border=True):
-                        render_period_compare_bar(res["clinic_name"].tolist(), res["Periodo1"].tolist(), res["Periodo2"].tolist(),
-                                                  "Comparación de Primeras Visitas por Clínica", "Primeras Visitas", False, "cmp_pv_cli")
+            c1, c2 = st.columns(2)
+            with c1:
+                with st.container(border=True):
+                    render_period_compare_bar(["Total Clínicas"], [res["Periodo1"].sum()], [res["Periodo2"].sum()],
+                                              "Comparación Total de Primeras Visitas", "Primeras Visitas", False, "cmp_pv_tot")
+            with c2:
+                with st.container(border=True):
+                    render_period_compare_bar(res["clinic_name"].tolist(), res["Periodo1"].tolist(), res["Periodo2"].tolist(),
+                                              "Comparación de Primeras Visitas por Clínica", "Primeras Visitas", False, "cmp_pv_cli")
 
     with ps_tabs[1]:
-        col_f, col_c = st.columns([1, 3.2])
-        with col_f:
-            with st.container(border=True):
-                st.markdown('<div class="section-caption">Parámetros de Comparativa</div>', unsafe_allow_html=True)
+        with st.container(border=True):
+            st.markdown('<div class="section-caption">Parámetros de Comparativa</div>', unsafe_allow_html=True)
+            f1, f2 = st.columns(2)
+            with f1:
                 r3 = st.date_input("Periodo 1:", value=(prev_start, prev_end), key="f_r1")
+            with f2:
                 r4 = st.date_input("Periodo 2:", value=(ytd_start, today), key="f_r2")
         if len(r3) == 2 and len(r4) == 2:
             res = compare_sum_df(ds["ingresos_calendario"], "effective_date", "Facturado", r3, r4)
-            with col_c:
-                c1, c2 = st.columns(2)
-                with c1:
-                    with st.container(border=True):
-                        render_period_compare_bar(["Total Clínicas"], [res["Periodo1"].sum()], [res["Periodo2"].sum()],
-                                                  "Comparación Total de Facturación", "Importe (€)", True, "cmp_f_tot")
-                with c2:
-                    with st.container(border=True):
-                        render_period_compare_bar(res["clinic_name"].tolist(), res["Periodo1"].tolist(), res["Periodo2"].tolist(),
-                                                  "Comparación de Facturación por Clínica", "Importe (€)", True, "cmp_f_cli")
+            c1, c2 = st.columns(2)
+            with c1:
+                with st.container(border=True):
+                    render_period_compare_bar(["Total Clínicas"], [res["Periodo1"].sum()], [res["Periodo2"].sum()],
+                                              "Comparación Total de Facturación", "Importe (€)", True, "cmp_f_tot")
+            with c2:
+                with st.container(border=True):
+                    render_period_compare_bar(res["clinic_name"].tolist(), res["Periodo1"].tolist(), res["Periodo2"].tolist(),
+                                              "Comparación de Facturación por Clínica", "Importe (€)", True, "cmp_f_cli")
 
     with ps_tabs[2]:
-        col_f, col_c = st.columns([1, 3.2])
-        with col_f:
-            with st.container(border=True):
-                st.markdown('<div class="section-caption">Parámetros de Comparativa</div>', unsafe_allow_html=True)
+        with st.container(border=True):
+            st.markdown('<div class="section-caption">Parámetros de Comparativa</div>', unsafe_allow_html=True)
+            f1, f2 = st.columns(2)
+            with f1:
                 pr1 = st.date_input("Periodo 1:", value=(prev_start, prev_end), key="pvref_r1")
+            with f2:
                 pr2 = st.date_input("Periodo 2:", value=(ytd_start, today), key="pvref_r2")
         if len(pr1) == 2 and len(pr2) == 2:
             df_ref = ds["pacientes_referidor"]
@@ -563,21 +555,21 @@ with tabs[4]:
             d2 = filter_by_date(df_ref, "date", pr2[0], pr2[1])[["clinic_name", "referidor", "n"]].rename(columns={"n": "valor"})
             d2["periodo"] = 2
             comb = pd.concat([d1, d2], ignore_index=True)
-            with col_c:
-                c1, c2 = st.columns(2)
-                with c1:
-                    with st.container(border=True):
-                        render_stacked_total(comb, "Primeras por Referidor Externo", "Primeras", False, "stk_pv_tot")
-                with c2:
-                    with st.container(border=True):
-                        render_stacked_clinic_timeline(comb, "Primeras por Referidor Externo y Clínica", "Primeras", False, "stk_pv_cli")
+            c1, c2 = st.columns(2)
+            with c1:
+                with st.container(border=True):
+                    render_stacked_total(comb, "Primeras por Referidor Externo", "Primeras visitas", False, "stk_pv_tot")
+            with c2:
+                with st.container(border=True):
+                    render_stacked_clinic_timeline(comb, "Primeras por Referidor Externo y Clínica", "Primeras visitas", False, "stk_pv_cli")
 
     with ps_tabs[3]:
-        col_f, col_c = st.columns([1, 3.2])
-        with col_f:
-            with st.container(border=True):
-                st.markdown('<div class="section-caption">Parámetros de Comparativa</div>', unsafe_allow_html=True)
+        with st.container(border=True):
+            st.markdown('<div class="section-caption">Parámetros de Comparativa</div>', unsafe_allow_html=True)
+            f1, f2 = st.columns(2)
+            with f1:
                 fr1 = st.date_input("Periodo 1:", value=(prev_start, prev_end), key="fref_r1")
+            with f2:
                 fr2 = st.date_input("Periodo 2:", value=(ytd_start, today), key="fref_r2")
         if len(fr1) == 2 and len(fr2) == 2:
             df_fref = ds["facturacion_referidor"]
@@ -586,14 +578,13 @@ with tabs[4]:
             d2 = filter_by_date(df_fref, "date", fr2[0], fr2[1])[["clinic_name", "referidor", "amount"]].rename(columns={"amount": "valor"})
             d2["periodo"] = 2
             comb = pd.concat([d1, d2], ignore_index=True)
-            with col_c:
-                c1, c2 = st.columns(2)
-                with c1:
-                    with st.container(border=True):
-                        render_stacked_total(comb, "Facturación por Referidor Externo", "Importe (€)", True, "stk_f_tot")
-                with c2:
-                    with st.container(border=True):
-                        render_stacked_clinic_timeline(comb, "Facturación por Referidor Externo y Clínica", "Importe (€)", True, "stk_f_cli")
+            c1, c2 = st.columns(2)
+            with c1:
+                with st.container(border=True):
+                    render_stacked_total(comb, "Facturación por Referidor Externo", "Importe (€)", True, "stk_f_tot")
+            with c2:
+                with st.container(border=True):
+                    render_stacked_clinic_timeline(comb, "Facturación por Referidor Externo y Clínica", "Importe (€)", True, "stk_f_cli")
 
 
 # -------------------- 6. Referidores y Campañas --------------------
@@ -601,23 +592,22 @@ with tabs[5]:
     rc_tabs = st.tabs(["Ref. Externo (Primeras Visitas)", "Primera Visita (Campaña)", "Facturación (Tipo Paciente)"])
 
     with rc_tabs[0]:
-        col_f, col_c = st.columns([1, 3.2])
-        with col_f:
-            with st.container(border=True):
+        with st.container(border=True):
+            f1, _ = st.columns([1, 2])
+            with f1:
                 st.markdown('<div class="section-caption">Filtro de Periodo</div>', unsafe_allow_html=True)
                 dr5 = st.date_input("Seleccionar Periodo:", value=(ytd_start, today), key="ref_r5")
         if len(dr5) == 2:
             sub = filter_by_date(ds["pacientes_referidor"], "date", dr5[0], dr5[1])
-            with col_c:
-                c1, c2 = st.columns(2)
-                with c1:
-                    with st.container(border=True):
-                        tot = sub.groupby("referidor", as_index=False)["n"].sum()
-                        render_pie(tot, "referidor", "n", "Primeras Visitas por Referidor Externo", "pie_ref_tot", radius=["40%", "68%"])
-                with c2:
-                    with st.container(border=True):
-                        cli = sub.groupby(["clinic_name", "referidor"], as_index=False)["n"].sum()
-                        render_pie_timeline(cli, "clinic_name", "referidor", "n", "Primeras Visitas por Referidor Externo y Clínica", "pie_ref_cli", radius=["40%", "68%"])
+            c1, c2 = st.columns(2)
+            with c1:
+                with st.container(border=True):
+                    tot = sub.groupby("referidor", as_index=False)["n"].sum()
+                    render_pie(tot, "referidor", "n", "Primeras Visitas por Referidor Externo", "pie_ref_tot", radius=["36%", "58%"])
+            with c2:
+                with st.container(border=True):
+                    cli = sub.groupby(["clinic_name", "referidor"], as_index=False)["n"].sum()
+                    render_pie_timeline(cli, "clinic_name", "referidor", "n", "Primeras Visitas por Referidor Externo y Clínica", "pie_ref_cli", radius=["34%", "54%"])
 
     with rc_tabs[1]:
         c1, c2 = st.columns(2)
@@ -635,26 +625,25 @@ with tabs[5]:
                 render_campaign_chart(sub_ce[sub_ce["name"] == "LEYVA"], "Campañas (FACEBOOK ADS, INTERNET, TIKTOK) - LEYVA", "camp_ley")
 
     with rc_tabs[2]:
-        col_f, col_c = st.columns([1, 3.2])
-        with col_f:
-            with st.container(border=True):
+        with st.container(border=True):
+            f1, _ = st.columns([1, 2])
+            with f1:
                 st.markdown('<div class="section-caption">Filtro de Periodo</div>', unsafe_allow_html=True)
                 dr6 = st.date_input("Seleccionar Periodo:", value=(ytd_start, today), key="ref_r6")
         if len(dr6) == 2:
             sub = filter_by_date(ds["facturacion_tipo_paciente"], "effective_date", dr6[0], dr6[1])
-            with col_c:
-                c1, c2 = st.columns(2)
-                with c1:
-                    with st.container(border=True):
-                        tot_amt = sub.groupby("patient_referrer.first_name", as_index=False)["amount"].sum()
-                        tot_amt["amount"] = tot_amt["amount"].round(2)
-                        render_pie(tot_amt, "patient_referrer.first_name", "amount", "Facturación por Tipo de Pacientes",
-                                   "pie_tp_amt", radius=["40%", "68%"], formatter="{b} ({c} €) \n {d}%")
-                with c2:
-                    with st.container(border=True):
-                        tot_cnt = sub.groupby("patient_referrer.first_name", as_index=False)["patient_id"].nunique().rename(columns={"patient_id": "patients"})
-                        render_pie(tot_cnt, "patient_referrer.first_name", "patients", "Nº Pacientes Pagados por Tipo de Pacientes",
-                                   "pie_tp_cnt", radius=["40%", "68%"])
+            c1, c2 = st.columns(2)
+            with c1:
+                with st.container(border=True):
+                    tot_amt = sub.groupby("patient_referrer.first_name", as_index=False)["amount"].sum()
+                    tot_amt["amount"] = tot_amt["amount"].round(2)
+                    render_pie(tot_amt, "patient_referrer.first_name", "amount", "Facturación por Tipo de Pacientes",
+                               "pie_tp_amt", radius=["36%", "58%"], formatter="{b} ({c} €)\n{d}%")
+            with c2:
+                with st.container(border=True):
+                    tot_cnt = sub.groupby("patient_referrer.first_name", as_index=False)["patient_id"].nunique().rename(columns={"patient_id": "patients"})
+                    render_pie(tot_cnt, "patient_referrer.first_name", "patients", "Nº Pacientes Pagados por Tipo de Pacientes",
+                               "pie_tp_cnt", radius=["36%", "58%"])
 
 
 # -------------------- 7. Frecuencia Horaria --------------------
@@ -665,11 +654,11 @@ with tabs[6]:
         with c1:
             with st.container(border=True):
                 render_pie(ds["weekday"], "weekdays", "Primeras", "Primeras por Días de Semana (2020 - Actual)",
-                           "fq_wd", rose=True, formatter="{b} {c} \n {d}%")
+                           "fq_wd", rose=True, radius=["16%", "58%"], formatter="{b} {c}\n{d}%")
         with c2:
             with st.container(border=True):
                 render_pie_timeline(ds["weekday_clinic"], "name", "weekdays", "Primeras", "Primeras por Clínica y Días de Semana (2020 - Actual)",
-                                    "fq_wd_c", rose=True, formatter="{b} {c} \n {d}%")
+                                    "fq_wd_c", rose=True, radius=["16%", "54%"], formatter="{b} {c}\n{d}%")
     with fq_tabs[1]:
         c1, c2 = st.columns(2)
         with c1:
@@ -679,14 +668,11 @@ with tabs[6]:
             with st.container(border=True):
                 render_bar_timeline(ds["horas_clinic"], "name", "hour", "Primeras", "Primeras por Clínica y Horas (2020 - Actual)", "fq_hr_c")
     with fq_tabs[2]:
-        c1, c2 = st.columns(2)
-        with c1:
-            with st.container(border=True):
-                render_bar_timeline(ds["weekday_horas"], "weekday", "hour", "Primeras",
-                                    "Primeras por Días de Semana y Horas (2020 - Actual)", "fq_wd_hr", groups_order=DIAS_ES)
-        with c2:
-            with st.container(border=True):
-                whc = ds["weekday_horas_c"]
-                clinic_cols = [c for c in whc.columns if c not in ("weekday", "hour")]
-                render_grouped_bar_timeline(whc, "weekday", "hour", clinic_cols,
-                                            "Primeras por Días, Horas y Clínicas (2020 - Actual)", "fq_wd_hr_c", groups_order=DIAS_ES)
+        with st.container(border=True):
+            render_bar_timeline(ds["weekday_horas"], "weekday", "hour", "Primeras",
+                                "Primeras por Días de Semana y Horas (2020 - Actual)", "fq_wd_hr", groups_order=DIAS_ES)
+        with st.container(border=True):
+            whc = ds["weekday_horas_c"]
+            clinic_cols = [c for c in whc.columns if c not in ("weekday", "hour")]
+            render_grouped_bar_timeline(whc, "weekday", "hour", clinic_cols,
+                                        "Primeras por Días, Horas y Clínicas (2020 - Actual)", "fq_wd_hr_c", groups_order=DIAS_ES)
