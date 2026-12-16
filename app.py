@@ -10,6 +10,7 @@ from data_pipeline import (
     CACHE_TTL_HOURS,
     DIAS_ES,
     FORCE_COOLDOWN_SEC,
+    MONTHS_ES,
     fetch_and_prepare_data,
     get_api_headers,
     get_secret,
