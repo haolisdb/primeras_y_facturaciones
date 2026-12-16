@@ -85,6 +85,7 @@ html, body, [class*="css"] {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 16px;
   box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
 }
 .exec-title {
@@ -111,12 +112,17 @@ html, body, [class*="css"] {
   font-size: 0.78rem;
   font-weight: 500;
   color: #F8FAFC;
+  max-width: 480px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .dot {
   width: 8px;
   height: 8px;
   border-radius: 50%;
   display: inline-block;
+  flex-shrink: 0;
 }
 .dot-ok { background-color: #34D399; }
 .dot-sync { background-color: #FBBF24; }
@@ -226,6 +232,8 @@ def get_shared_state() -> dict:
         "data": disk["data"] if disk else None,
         "last_updated": disk["updated_at"] if disk else None,
         "is_syncing": False,
+        "sync_msg": "",
+        "sync_pct": 0,
         "last_error": None,
         "lock": threading.Lock(),
     }
@@ -256,14 +264,27 @@ def trigger_background_sync(force: bool = False) -> str:
             return "config_error"
 
         state["is_syncing"] = True
+        state["sync_msg"] = "Iniciando sincronización..."
+        state["sync_pct"] = 5
         state["last_error"] = None
+
+    def _on_progress(msg: str, val: float):
+        with state["lock"]:
+            state["sync_msg"] = msg
+            state["sync_pct"] = max(0, min(100, int(round(val * 100))))
 
     def _worker():
         try:
-            new_data = fetch_and_prepare_data(headers=headers, sb_cfg=sb_cfg)
+            new_data = fetch_and_prepare_data(
+                progress_cb=_on_progress,
+                headers=headers,
+                sb_cfg=sb_cfg,
+            )
             with state["lock"]:
                 state["data"] = new_data
                 state["last_updated"] = datetime.now()
+                state["sync_msg"] = "Datos actualizados."
+                state["sync_pct"] = 100
         except Exception as e:
             with state["lock"]:
                 state["last_error"] = str(e)
@@ -358,37 +379,70 @@ else:
 
 
 # ============================================================================
-# 顶部企业级标题栏 + 操作区
+# 顶部企业级标题栏 + 局部自动刷新（仅在同步中每 2 秒轮询一次）
 # ============================================================================
 if state["is_syncing"]:
-    dot_cls, status_text = "dot-sync", "Sincronizando en segundo plano..."
-elif state["last_error"]:
-    dot_cls, status_text = "dot-err", "Error en la última sincronización"
-elif state["last_updated"]:
-    dot_cls, status_text = "dot-ok", f"Actualizado: {state['last_updated'].strftime('%d/%m/%Y %H:%M')}"
-else:
-    dot_cls, status_text = "dot-sync", "Sin datos"
+    st.session_state["was_syncing"] = True
 
-h_left, h_right = st.columns([5.8, 1.2], vertical_alignment="center")
-with h_left:
-    st.markdown(
-        f'<div class="exec-header">'
-        f'<div>'
-        f'<div class="exec-title">Cuadro de Mando Clínicas · {year_span}</div>'
-        f'<div class="exec-subtitle">Análisis de Facturación, Primeras Visitas y Captación</div>'
-        f'</div>'
-        f'<div class="status-badge"><span class="dot {dot_cls}"></span><span>{status_text}</span></div>'
-        f'</div>',
-        unsafe_allow_html=True,
-    )
-with h_right:
-    if st.button("Actualizar datos", use_container_width=True, disabled=state["is_syncing"]):
-        res_flag = trigger_background_sync(force=True)
-        if res_flag.startswith("cooldown:"):
-            st.toast(f"Datos recientes. Espera {res_flag.split(':')[1]} s antes de actualizar de nuevo.")
-        elif res_flag == "started":
-            st.toast("Actualización incremental iniciada en segundo plano.")
-            st.rerun()
+run_interval = 2 if state["is_syncing"] else None
+
+
+@st.fragment(run_every=run_interval)
+def render_header_bar():
+    with state["lock"]:
+        is_syncing = state["is_syncing"]
+        last_err = state["last_error"]
+        last_upd = state["last_updated"]
+        sync_msg = state.get("sync_msg", "Sincronizando en segundo plano...")
+        sync_pct = state.get("sync_pct", 0)
+
+    # 后台同步刚完成：自动触发整页重绘，更新全部图表并关闭轮询
+    if st.session_state.get("was_syncing") and not is_syncing:
+        st.session_state["was_syncing"] = False
+        if not last_err:
+            st.session_state["sync_just_done"] = True
+        st.rerun()
+
+    if is_syncing:
+        dot_cls = "dot-sync"
+        status_text = f"Sincronizando ({sync_pct}%) · {sync_msg}"
+    elif last_err:
+        dot_cls = "dot-err"
+        status_text = "Error en la última sincronización"
+    elif last_upd:
+        dot_cls = "dot-ok"
+        status_text = f"Actualizado: {last_upd.strftime('%d/%m/%Y %H:%M')}"
+    else:
+        dot_cls = "dot-sync"
+        status_text = "Sin datos"
+
+    h_left, h_right = st.columns([5.8, 1.2], vertical_alignment="center")
+    with h_left:
+        st.markdown(
+            f'<div class="exec-header">'
+            f'<div>'
+            f'<div class="exec-title">Cuadro de Mando Clínicas · {year_span}</div>'
+            f'<div class="exec-subtitle">Análisis de Facturación, Primeras Visitas y Captación</div>'
+            f'</div>'
+            f'<div class="status-badge" title="{status_text}"><span class="dot {dot_cls}"></span><span>{status_text}</span></div>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+    with h_right:
+        if st.button("Actualizar datos", use_container_width=True, disabled=is_syncing):
+            res_flag = trigger_background_sync(force=True)
+            if res_flag.startswith("cooldown:"):
+                st.toast(f"Datos recientes. Espera {res_flag.split(':')[1]} s antes de actualizar de nuevo.")
+            elif res_flag == "started":
+                st.session_state["was_syncing"] = True
+                st.toast("Actualización incremental iniciada en segundo plano.")
+                st.rerun()
+
+
+render_header_bar()
+
+if st.session_state.pop("sync_just_done", False):
+    st.toast("Datos actualizados correctamente.")
 
 if state["last_error"]:
     st.warning(f"Detalle del error de sincronización: {state['last_error']}")
