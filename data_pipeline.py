@@ -13,10 +13,14 @@ BASE_URL = "https://klinikare.com/api/v1/gestiona"
 
 CACHE_TTL_HOURS = 2
 FORCE_COOLDOWN_SEC = 15
+ROLLING_DAYS = 90        # 日常增量回溯最近 90 天（覆盖延迟入账/退费/修改推荐人）
+RECONCILE_DAYS = 14      # 每 14 天自动执行一次全量校准，兜底极少数超早期改单
 
 CACHE_DIR = os.environ.get("CACHE_DIR", "cache")
 PATIENTS_SNAP_PATH = os.path.join(CACHE_DIR, "history_patients.parquet")
+PAYMENTS_SNAP_PATH = os.path.join(CACHE_DIR, "history_payments.parquet")
 DASHBOARD_CACHE_PATH = os.path.join(CACHE_DIR, "dashboard_cache.pkl")
+META_PATH = os.path.join(CACHE_DIR, "sync_meta.pkl")
 
 PALETTE = [
     "#1B4965", "#2A9D8F", "#E76F51", "#E9C46A",
@@ -36,21 +40,26 @@ CLINIC_MAP = {
     "AB887DBE-708E-4E4F-B263-D40085B27B4F": "LUCERO",
 }
 
+# 脱敏瘦身：仅保留图表分析必需字段，缩小体积并保护患者隐私 (GDPR)
 PATIENT_COLS = [
-    "id", "first_name", "last_name", "history_number", "nif",
-    "main_phone", "email", "created_at", "clinic",
+    "id", "created_at", "clinic",
     "referrer.name", "patient_referrer.first_name"
+]
+
+PAYMENT_COLS = [
+    "id", "patient_id", "created_at", "effective_date",
+    "amount", "clinic_id", "state"
 ]
 
 
 def get_secret(key: str, default: str = "") -> str:
     val = os.environ.get(key, "")
     if val:
-        return val
+        return val.strip()
     try:
         import streamlit as st
         if key in st.secrets:
-            return str(st.secrets[key])
+            return str(st.secrets[key]).strip()
     except Exception:
         pass
     return default
@@ -68,9 +77,92 @@ def get_api_headers() -> dict:
         "X-SECRET-ACCESS-KEY": ksecr,
         "Content-Type": "application/octet-stream",
         "Accept": "application/json",
+        "Accept-Encoding": "gzip, deflate",
     }
 
 
+def get_supabase_cfg() -> Optional[dict]:
+    url = get_secret("SUPABASE_URL").rstrip("/")
+    key = get_secret("SUPABASE_KEY")
+    bucket = get_secret("SUPABASE_BUCKET", "klinikare-cache")
+    if url and key:
+        return {"url": url, "key": key, "bucket": bucket}
+    return None
+
+
+# ============================================================================
+# Supabase Storage REST 同步层 (自动兼容新版 sb_secret_ 与旧版 JWT 密钥)
+# ============================================================================
+def _sb_auth_headers(sb_cfg: dict) -> dict:
+    key = sb_cfg["key"].strip()
+    h = {"apikey": key}
+    # 新版 sb_secret_ 密钥只传 apikey；旧版 eyJ... JWT 密钥需附带 Authorization: Bearer
+    if not key.startswith("sb_"):
+        h["Authorization"] = f"Bearer {key}"
+    return h
+
+
+def _ensure_bucket(sb_cfg: dict):
+    try:
+        headers = {**_sb_auth_headers(sb_cfg), "Content-Type": "application/json"}
+        httpx.post(
+            f"{sb_cfg['url']}/storage/v1/bucket",
+            headers=headers,
+            json={"id": sb_cfg["bucket"], "name": sb_cfg["bucket"], "public": False},
+            timeout=15.0,
+        )
+    except Exception:
+        pass
+
+
+def supabase_download(filename: str, local_path: str, sb_cfg: Optional[dict]) -> bool:
+    if not sb_cfg:
+        return False
+    url = f"{sb_cfg['url']}/storage/v1/object/{sb_cfg['bucket']}/{filename}"
+    try:
+        resp = httpx.get(url, headers=_sb_auth_headers(sb_cfg), timeout=30.0)
+        if resp.status_code == 200 and resp.content:
+            os.makedirs(os.path.dirname(local_path), exist_ok=True)
+            tmp = local_path + ".tmp"
+            with open(tmp, "wb") as f:
+                f.write(resp.content)
+            os.replace(tmp, local_path)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def supabase_upload(local_path: str, filename: str, sb_cfg: Optional[dict]) -> bool:
+    if not sb_cfg or not os.path.exists(local_path):
+        return False
+    url = f"{sb_cfg['url']}/storage/v1/object/{sb_cfg['bucket']}/{filename}"
+    headers = {
+        **_sb_auth_headers(sb_cfg),
+        "Content-Type": "application/octet-stream",
+        "x-upsert": "true",
+    }
+    try:
+        with open(local_path, "rb") as f:
+            raw = f.read()
+        resp = httpx.post(url, headers=headers, content=raw, timeout=60.0)
+        if resp.status_code in (400, 404):
+            _ensure_bucket(sb_cfg)
+            resp = httpx.post(url, headers=headers, content=raw, timeout=60.0)
+        return 200 <= resp.status_code < 300
+    except Exception:
+        return False
+
+
+def _ensure_local_file(filename: str, local_path: str, sb_cfg: Optional[dict]) -> bool:
+    if os.path.exists(local_path):
+        return True
+    return supabase_download(filename, local_path, sb_cfg)
+
+
+# ============================================================================
+# 基础映射与裁剪工具
+# ============================================================================
 def map_clinic(clinic_id: Optional[str], fallback: Optional[str]) -> str:
     if clinic_id in CLINIC_MAP:
         return CLINIC_MAP[clinic_id]
@@ -97,14 +189,22 @@ def ref_map(series: pd.Series) -> pd.Series:
     return s.replace(mapping)
 
 
-def trim_patients(df: pd.DataFrame) -> pd.DataFrame:
+def _trim_cols(df: Optional[pd.DataFrame], cols: list[str]) -> pd.DataFrame:
     if df is None or df.empty:
-        return pd.DataFrame({c: pd.Series(dtype="string") for c in PATIENT_COLS})
+        return pd.DataFrame({c: pd.Series(dtype="string") for c in cols})
     out = df.copy()
-    for col in PATIENT_COLS:
+    for col in cols:
         if col not in out.columns:
             out[col] = pd.NA
-    return out[PATIENT_COLS].astype("string")
+    return out[cols].astype("string")
+
+
+def trim_patients(df: Optional[pd.DataFrame]) -> pd.DataFrame:
+    return _trim_cols(df, PATIENT_COLS)
+
+
+def trim_payments(df: Optional[pd.DataFrame]) -> pd.DataFrame:
+    return _trim_cols(df, PAYMENT_COLS)
 
 
 def parse_api_json(payload: dict) -> pd.DataFrame:
@@ -114,12 +214,15 @@ def parse_api_json(payload: dict) -> pd.DataFrame:
     return pd.json_normalize(res)
 
 
+# ============================================================================
+# 受限波次并发抓取器 (每波最多 2 并发 / 间隔 1.2s = <=100 RPM)
+# ============================================================================
 async def single_retry_get(client: httpx.AsyncClient, spec: dict, headers: dict, max_retries: int = 4) -> dict:
     wait_times = [2, 5, 10, 20]
     url = f"{BASE_URL}{spec['endpoint']}"
     for attempt in range(max_retries):
         try:
-            resp = await client.get(url, params=spec["query"], headers=headers, timeout=60.0)
+            resp = await client.get(url, params=spec["query"], headers=headers, timeout=90.0)
             if resp.status_code == 429 or resp.status_code >= 500:
                 ra = resp.headers.get("retry-after")
                 pause = float(ra) if ra and ra.replace(".", "", 1).isdigit() else wait_times[attempt]
@@ -155,7 +258,7 @@ async def paced_wave_fetch(
                 spec = req_specs[idx]
                 url = f"{BASE_URL}{spec['endpoint']}"
                 try:
-                    resp = await client.get(url, params=spec["query"], headers=headers, timeout=60.0)
+                    resp = await client.get(url, params=spec["query"], headers=headers, timeout=90.0)
                     if 200 <= resp.status_code < 300:
                         return idx, resp.json(), False
                     return idx, None, True
@@ -195,12 +298,34 @@ def _run_coro_safe(coro):
         return asyncio.run(coro)
 
 
-def load_history_snapshot() -> tuple[pd.DataFrame, date]:
-    start_all = date(2018, 1, 1)
-    end_all = date.today()
-    hist_df = trim_patients(pd.DataFrame())
+# ============================================================================
+# 快照读取 / 回写（本地 + Supabase 双向同步）
+# ============================================================================
+def load_sync_meta(sb_cfg: Optional[dict] = None) -> dict:
+    _ensure_local_file("sync_meta.pkl", META_PATH, sb_cfg)
+    if os.path.exists(META_PATH):
+        try:
+            with open(META_PATH, "rb") as f:
+                return pickle.load(f)
+        except Exception:
+            pass
+    return {"last_reconcile": None}
 
-    if os.path.exists(PATIENTS_SNAP_PATH):
+
+def save_sync_meta(meta: dict, sb_cfg: Optional[dict] = None):
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    tmp = META_PATH + ".tmp"
+    with open(tmp, "wb") as f:
+        pickle.dump(meta, f)
+    os.replace(tmp, META_PATH)
+    supabase_upload(META_PATH, "sync_meta.pkl", sb_cfg)
+
+
+def load_patients_snapshot(sb_cfg: Optional[dict] = None) -> tuple[pd.DataFrame, date]:
+    end_all = date.today()
+    hist_df = trim_patients(None)
+
+    if _ensure_local_file("history_patients.parquet", PATIENTS_SNAP_PATH, sb_cfg):
         try:
             hist_df = trim_patients(pd.read_parquet(PATIENTS_SNAP_PATH))
         except Exception:
@@ -219,31 +344,66 @@ def load_history_snapshot() -> tuple[pd.DataFrame, date]:
         except Exception:
             pass
 
-    if not hist_df.empty and "created_at" in hist_df.columns:
+    start_all = date(2018, 1, 1)
+    if not hist_df.empty:
         max_dt = pd.to_datetime(hist_df["created_at"], errors="coerce").max()
         if pd.notna(max_dt):
-            start_all = min(max_dt.date() - timedelta(days=7), end_all)
+            rolling_floor = end_all - timedelta(days=ROLLING_DAYS)
+            start_all = max(date(2018, 1, 1), min(max_dt.date() - timedelta(days=7), rolling_floor))
 
     return hist_df, start_all
 
 
-def save_patients_snapshot(patients_df: pd.DataFrame):
+def load_payments_snapshot(sb_cfg: Optional[dict] = None) -> tuple[pd.DataFrame, date]:
+    end_all = date.today()
+    hist_df = trim_payments(None)
+
+    if _ensure_local_file("history_payments.parquet", PAYMENTS_SNAP_PATH, sb_cfg):
+        try:
+            hist_df = trim_payments(pd.read_parquet(PAYMENTS_SNAP_PATH))
+        except Exception:
+            pass
+
+    start_all = date(2018, 1, 1)
+    if not hist_df.empty:
+        max_dt = pd.to_datetime(hist_df["effective_date"], errors="coerce").max()
+        if pd.notna(max_dt):
+            rolling_floor = end_all - timedelta(days=ROLLING_DAYS)
+            start_all = max(date(2018, 1, 1), min(max_dt.date() - timedelta(days=7), rolling_floor))
+
+    return hist_df, start_all
+
+
+def save_patients_snapshot(patients_df: pd.DataFrame, sb_cfg: Optional[dict] = None):
     os.makedirs(CACHE_DIR, exist_ok=True)
     tmp_path = PATIENTS_SNAP_PATH + ".tmp"
     trim_patients(patients_df).to_parquet(tmp_path, index=False)
     os.replace(tmp_path, PATIENTS_SNAP_PATH)
+    supabase_upload(PATIENTS_SNAP_PATH, "history_patients.parquet", sb_cfg)
 
 
-def save_dashboard_cache(payload: dict):
+def save_payments_snapshot(payments_df: pd.DataFrame, sb_cfg: Optional[dict] = None):
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    tmp_path = PAYMENTS_SNAP_PATH + ".tmp"
+    trim_payments(payments_df).to_parquet(tmp_path, index=False)
+    os.replace(tmp_path, PAYMENTS_SNAP_PATH)
+    supabase_upload(PAYMENTS_SNAP_PATH, "history_payments.parquet", sb_cfg)
+
+
+def save_dashboard_cache(payload: dict, sb_cfg: Optional[dict] = None):
     os.makedirs(CACHE_DIR, exist_ok=True)
     tmp_path = DASHBOARD_CACHE_PATH + ".tmp"
     bundle = {"updated_at": datetime.now(), "data": payload}
     with open(tmp_path, "wb") as f:
         pickle.dump(bundle, f, protocol=pickle.HIGHEST_PROTOCOL)
     os.replace(tmp_path, DASHBOARD_CACHE_PATH)
+    supabase_upload(DASHBOARD_CACHE_PATH, "dashboard_cache.pkl", sb_cfg)
 
 
-def load_dashboard_cache() -> Optional[dict]:
+def load_dashboard_cache(sb_cfg: Optional[dict] = None) -> Optional[dict]:
+    if sb_cfg is None:
+        sb_cfg = get_supabase_cfg()
+    _ensure_local_file("dashboard_cache.pkl", DASHBOARD_CACHE_PATH, sb_cfg)
     if not os.path.exists(DASHBOARD_CACHE_PATH):
         return None
     try:
@@ -253,6 +413,9 @@ def load_dashboard_cache() -> Optional[dict]:
         return None
 
 
+# ============================================================================
+# 数据聚合逻辑
+# ============================================================================
 def build_date_ranges(start_all: date, end_all: date) -> list[tuple[date, date]]:
     ranges = []
     cur = pd.Timestamp(start_all)
@@ -323,6 +486,8 @@ def monthly_pivot_by_clinic(
 def fetch_and_prepare_data(
     progress_cb: Optional[Callable[[str, float], None]] = None,
     headers: Optional[dict] = None,
+    sb_cfg: Optional[dict] = None,
+    force_reconcile: bool = False,
 ) -> dict:
     def step(msg: str, val: float):
         if progress_cb:
@@ -330,29 +495,52 @@ def fetch_and_prepare_data(
 
     if headers is None:
         headers = get_api_headers()
+    if sb_cfg is None:
+        sb_cfg = get_supabase_cfg()
 
-    hist_patients, start_all = load_history_snapshot()
     end_all = date.today()
+    meta = load_sync_meta(sb_cfg)
 
-    if not hist_patients.empty:
-        step(f"Snapshot histórico cargado ({len(hist_patients)} filas). Consultando datos recientes...", 0.12)
+    step("Cargando snapshots históricos desde caché / Supabase...", 0.08)
+    hist_patients, start_pat = load_patients_snapshot(sb_cfg)
+    hist_payments, start_pay = load_payments_snapshot(sb_cfg)
 
-    date_ranges = build_date_ranges(start_all, end_all)
+    last_rec = meta.get("last_reconcile")
+    need_reconcile = force_reconcile or (
+        last_rec is not None and (datetime.now() - last_rec).days >= RECONCILE_DAYS
+    )
+    if need_reconcile:
+        start_pat = date(2018, 1, 1)
+        start_pay = date(2018, 1, 1)
+        step("Ejecutando reconciliación completa periódica (2018 - actual)...", 0.14)
+
+    pat_ranges = build_date_ranges(start_pat, end_all)
+    pay_ranges = build_date_ranges(start_pay, end_all)
+
     patient_specs = [
         {
             "type": "patients",
             "endpoint": "/patients",
             "query": {"from_date": s.strftime("%Y%m%d"), "to_date": e.strftime("%Y%m%d")},
-            "label": f"Pacientes {s.strftime('%Y%m%d')} - {e.strftime('%Y%m%d')}",
+            "label": f"Pacientes {s.strftime('%Y%m%d')}-{e.strftime('%Y%m%d')}",
         }
-        for s, e in date_ranges
+        for s, e in pat_ranges
     ]
-    all_specs = patient_specs + [
-        {"type": "payments", "endpoint": "/payments", "query": {}, "label": "Ingresos (payments)"},
+    payment_specs = [
+        {
+            "type": "payments",
+            "endpoint": "/payments",
+            "query": {"from_date": s.strftime("%Y%m%d"), "to_date": e.strftime("%Y%m%d")},
+            "label": f"Ingresos {s.strftime('%Y%m%d')}-{e.strftime('%Y%m%d')}",
+        }
+        for s, e in pay_ranges
+    ]
+
+    all_specs = patient_specs + payment_specs + [
         {"type": "clinics", "endpoint": "/clinics", "query": {}, "label": "Clínicas"},
     ]
 
-    step(f"Consultando API ({len(all_specs)} peticiones, máx. 2/oleada)...", 0.18)
+    step(f"Sincronizando de forma incremental ({len(all_specs)} peticiones)...", 0.18)
 
     def _on_step(done_n: int, total_n: int, lbl: str):
         step(f"Descargando [{done_n}/{total_n}]: {lbl}", 0.18 + 0.62 * (done_n / total_n))
@@ -361,18 +549,31 @@ def fetch_and_prepare_data(
         paced_wave_fetch(all_specs, headers=headers, batch_size=2, wave_interval=1.2, on_step=_on_step)
     )
 
-    step("Procesando métricas y agregaciones...", 0.85)
+    step("Consolidando snapshots y calculando métricas...", 0.84)
 
     n_pat = len(patient_specs)
-    recent_parts = [trim_patients(parse_api_json(raw_list[i])) for i in range(n_pat)]
-    recent_patients = pd.concat(recent_parts, ignore_index=True) if recent_parts else trim_patients(pd.DataFrame())
+    n_pay = len(payment_specs)
 
-    patients = pd.concat([recent_patients, hist_patients], ignore_index=True)
+    recent_pat_parts = [trim_patients(parse_api_json(raw_list[i])) for i in range(n_pat)]
+    non_empty_pat = [df for df in recent_pat_parts if not df.empty]
+    recent_patients = pd.concat(non_empty_pat, ignore_index=True) if non_empty_pat else trim_patients(None)
+
+    recent_pay_parts = [trim_payments(parse_api_json(raw_list[n_pat + j])) for j in range(n_pay)]
+    non_empty_pay = [df for df in recent_pay_parts if not df.empty]
+    recent_payments = pd.concat(non_empty_pay, ignore_index=True) if non_empty_pay else trim_payments(None)
+
+    clinics = parse_api_json(raw_list[n_pat + n_pay])
+
+    # 新数据放前面按 id 去重覆盖，确保修改或退费状态绝对正确
+    pat_to_merge = [df for df in (recent_patients, hist_patients) if not df.empty]
+    patients = pd.concat(pat_to_merge, ignore_index=True) if pat_to_merge else trim_patients(None)
     if not patients.empty:
         patients = patients.drop_duplicates(subset=["id"], keep="first").reset_index(drop=True)
 
-    payments = parse_api_json(raw_list[n_pat])
-    clinics = parse_api_json(raw_list[n_pat + 1])
+    pay_to_merge = [df for df in (recent_payments, hist_payments) if not df.empty]
+    payments = pd.concat(pay_to_merge, ignore_index=True) if pay_to_merge else trim_payments(None)
+    if not payments.empty:
+        payments = payments.drop_duplicates(subset=["id"], keep="first").reset_index(drop=True)
 
     if clinics.empty:
         clinic_lookup = pd.DataFrame(columns=["clinic_id", "clinic_name_raw"])
@@ -381,28 +582,24 @@ def fetch_and_prepare_data(
         clinic_lookup["clinic_id"] = clinic_lookup["clinic_id"].astype("string")
 
     # Pacientes
-    pacientes = pd.DataFrame({
-        "patient_id": patients["id"].astype("string"),
-        "first_name": patients["first_name"],
-        "last_name": patients["last_name"],
-        "history_number": patients["history_number"],
-        "nif": patients["nif"],
-        "main_phone": patients["main_phone"],
-        "email": patients["email"],
-        "created_at": pd.to_datetime(patients["created_at"], errors="coerce"),
-        "clinic_id": patients["clinic"].astype("string"),
-        "referidor": patients["referrer.name"],
-    }).merge(clinic_lookup, on="clinic_id", how="left")
-    pacientes["clinic_name"] = [map_clinic(cid, fb) for cid, fb in zip(pacientes["clinic_id"], pacientes["clinic_name_raw"])]
+    if patients.empty:
+        pacientes = pd.DataFrame(columns=["patient_id", "created_at", "clinic_id", "referidor", "clinic_name"])
+    else:
+        pacientes = pd.DataFrame({
+            "patient_id": patients["id"].astype("string"),
+            "created_at": pd.to_datetime(patients["created_at"], errors="coerce"),
+            "clinic_id": patients["clinic"].astype("string"),
+            "referidor": patients["referrer.name"],
+        }).merge(clinic_lookup, on="clinic_id", how="left")
+        pacientes["clinic_name"] = [map_clinic(cid, fb) for cid, fb in zip(pacientes["clinic_id"], pacientes["clinic_name_raw"])]
 
-    # Ingresos
+    # Ingresos (先全量合并去重，最后再按 state == "PA" 过滤)
     if payments.empty:
-        ingresos = pd.DataFrame(columns=["id", "patient_id", "created_at", "effective_date", "amount", "clinic_id", "state", "clinic_name"])
+        ingresos = pd.DataFrame(columns=["id", "patient_id", "effective_date", "amount", "clinic_id", "state", "clinic_name"])
     else:
         ingresos = pd.DataFrame({
             "id": payments["id"].astype("string"),
             "patient_id": payments["patient_id"].astype("string"),
-            "created_at": payments["created_at"],
             "effective_date": pd.to_datetime(payments["effective_date"], errors="coerce").dt.date,
             "amount": pd.to_numeric(payments["amount"], errors="coerce"),
             "clinic_id": payments["clinic_id"].astype("string"),
@@ -411,9 +608,9 @@ def fetch_and_prepare_data(
         ingresos["clinic_name"] = [map_clinic(cid, fb) for cid, fb in zip(ingresos["clinic_id"], ingresos["clinic_name_raw"])]
 
     cutoff_2018 = date(2018, 1, 1)
-    pacientes["created_date"] = pacientes["created_at"].dt.date
-    pacientes_2018 = pacientes[pacientes["created_date"] >= cutoff_2018].copy()
-    ingresos_2018 = ingresos[(ingresos["effective_date"] >= cutoff_2018) & (ingresos["state"] == "PA")].copy()
+    pacientes["created_date"] = pd.to_datetime(pacientes["created_at"], errors="coerce").dt.date
+    pacientes_2018 = pacientes[pacientes["created_date"].notna() & (pacientes["created_date"] >= cutoff_2018)].copy()
+    ingresos_2018 = ingresos[ingresos["effective_date"].notna() & (ingresos["effective_date"] >= cutoff_2018) & (ingresos["state"] == "PA")].copy()
 
     # Primeras + ingresos dentro de 182 días
     pa_ing = ingresos[ingresos["state"] == "PA"][["patient_id", "effective_date", "amount"]]
@@ -430,9 +627,7 @@ def fetch_and_prepare_data(
     ].copy()
 
     # Facturación por tipo de paciente
-    pat_ref_type = patients[["id", "first_name", "last_name", "patient_referrer.first_name"]].rename(
-        columns={"id": "patient_id"}
-    )
+    pat_ref_type = patients[["id", "patient_referrer.first_name"]].rename(columns={"id": "patient_id"})
     pat_ref_type["patient_id"] = pat_ref_type["patient_id"].astype("string")
     facturacion_tipo_paciente = ingresos_2018.merge(pat_ref_type, on="patient_id", how="left")
     facturacion_tipo_paciente["patient_referrer.first_name"] = facturacion_tipo_paciente[
@@ -494,7 +689,7 @@ def fetch_and_prepare_data(
         )
 
     # Referidores y campañas
-    pacientes_referidor = pacientes.copy()
+    pacientes_referidor = pacientes[pacientes["created_date"].notna()].copy()
     pacientes_referidor["date"] = pacientes_referidor["created_date"]
     pacientes_referidor["referidor"] = ref_map(pacientes_referidor["referidor"])
     pacientes_referidor = (
@@ -565,9 +760,13 @@ def fetch_and_prepare_data(
         "facturacion_tipo_paciente": facturacion_tipo_paciente,
     }
 
-    # 自动保存增量快照和聚合缓存
-    save_patients_snapshot(patients)
-    save_dashboard_cache(result_dict)
+    step("Guardando snapshots en disco y Supabase...", 0.94)
+    save_patients_snapshot(patients, sb_cfg)
+    save_payments_snapshot(payments, sb_cfg)
+    save_dashboard_cache(result_dict, sb_cfg)
+    if need_reconcile or meta.get("last_reconcile") is None:
+        meta["last_reconcile"] = datetime.now()
+        save_sync_meta(meta, sb_cfg)
 
     step("Datos actualizados.", 1.0)
     return result_dict

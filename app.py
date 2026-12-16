@@ -10,6 +10,7 @@ from data_pipeline import (
     fetch_and_prepare_data,
     get_api_headers,
     get_secret,
+    get_supabase_cfg,
     load_dashboard_cache,
 )
 from charts import (
@@ -215,11 +216,12 @@ html, body, [class*="css"] {
 
 
 # ============================================================================
-# 全局缓存与后台增量同步
+# 全局缓存与后台增量同步 (Local + Supabase)
 # ============================================================================
 @st.cache_resource
 def get_shared_state() -> dict:
-    disk = load_dashboard_cache()
+    sb_cfg = get_supabase_cfg()
+    disk = load_dashboard_cache(sb_cfg=sb_cfg)
     return {
         "data": disk["data"] if disk else None,
         "last_updated": disk["updated_at"] if disk else None,
@@ -248,6 +250,7 @@ def trigger_background_sync(force: bool = False) -> str:
 
         try:
             headers = get_api_headers()
+            sb_cfg = get_supabase_cfg()
         except Exception as e:
             state["last_error"] = str(e)
             return "config_error"
@@ -257,7 +260,7 @@ def trigger_background_sync(force: bool = False) -> str:
 
     def _worker():
         try:
-            new_data = fetch_and_prepare_data(headers=headers)
+            new_data = fetch_and_prepare_data(headers=headers, sb_cfg=sb_cfg)
             with state["lock"]:
                 state["data"] = new_data
                 state["last_updated"] = datetime.now()
@@ -337,9 +340,11 @@ else:
         prog = st.progress(0.0, text="Conectando con el servidor...")
         try:
             headers = get_api_headers()
+            sb_cfg = get_supabase_cfg()
             res = fetch_and_prepare_data(
                 progress_cb=lambda msg, val: prog.progress(min(max(val, 0.0), 1.0), text=msg),
                 headers=headers,
+                sb_cfg=sb_cfg,
             )
             with state["lock"]:
                 state["data"] = res
