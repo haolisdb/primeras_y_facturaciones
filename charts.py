@@ -1,8 +1,10 @@
 import math
 import pandas as pd
+import streamlit as st
 from streamlit_echarts import JsCode, st_echarts
 from data_pipeline import MONTHS_ES, PALETTE
 
+FONT_CFG = {"fontFamily": "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"}
 EURO_JS = JsCode("(v)=>Number(v).toFixed(2).replace(/(\\d)(?=(\\d{3})+(?!\\d))/g,'$1,') + ' €'")
 CAL_TOOLTIP_JS = JsCode(
     "function(p){return '<b>Fecha:</b> ' + p.value[0] + '<br /><b>Valor:</b> ' + Number(p.value[1]).toLocaleString('es-ES');}"
@@ -13,10 +15,14 @@ def _clean_vals(series) -> list:
     return [None if pd.isna(v) else round(float(v), 2) for v in series]
 
 
+def _empty_msg():
+    st.info("No hay datos disponibles para el criterio seleccionado.")
+
+
 def render_calendar_heat(df: pd.DataFrame, date_col: str, val_col: str, title_sub: str, key: str):
     d = df.dropna(subset=[date_col, val_col]).copy()
     if d.empty:
-        return
+        return _empty_msg()
     d["date_str"] = pd.to_datetime(d[date_col]).dt.strftime("%Y-%m-%d")
     d["year"] = pd.to_datetime(d[date_col]).dt.strftime("%Y")
     d["val"] = pd.to_numeric(d[val_col], errors="coerce").fillna(0)
@@ -53,6 +59,7 @@ def render_calendar_heat(df: pd.DataFrame, date_col: str, val_col: str, title_su
     ]
 
     option = {
+        "textStyle": FONT_CFG,
         "title": {
             "text": f"Calendario Diario · {title_sub}",
             "left": 15,
@@ -80,8 +87,9 @@ def render_calendar_heat(df: pd.DataFrame, date_col: str, val_col: str, title_su
 
 def render_annual_bar(df: pd.DataFrame, xlab: str, ylab: str, title: str, val_col: str, key: str):
     if df.empty:
-        return
+        return _empty_msg()
     option = {
+        "textStyle": FONT_CFG,
         "color": PALETTE,
         "title": {"text": title, "left": "center", "textStyle": {"fontSize": 14, "color": "#1E293B"}},
         "tooltip": {"trigger": "item"},
@@ -100,7 +108,7 @@ def render_annual_bar(df: pd.DataFrame, xlab: str, ylab: str, title: str, val_co
 
 def render_annual_bar_clinic(df: pd.DataFrame, xlab: str, ylab: str, title: str, val_col: str, key: str):
     if df.empty:
-        return
+        return _empty_msg()
     clinics = sorted(df["name"].unique())
     years = sorted(df["year"].unique())
     options = []
@@ -111,6 +119,7 @@ def render_annual_bar_clinic(df: pd.DataFrame, xlab: str, ylab: str, title: str,
 
     option = {
         "baseOption": {
+            "textStyle": FONT_CFG,
             "timeline": {"axisType": "category", "autoPlay": False, "data": clinics, "bottom": 8},
             "color": PALETTE,
             "title": {"text": title, "left": "center", "textStyle": {"fontSize": 14, "color": "#1E293B"}},
@@ -175,9 +184,9 @@ def _styled_year_series_templates(cols: list[str]) -> list[dict]:
 
 
 def render_monthly_lines_multi(df: pd.DataFrame, title: str, ylab: str, is_euro: bool, key: str):
-    if df.empty:
-        return
     cols = [c for c in df.columns if c.startswith("Año ")]
+    if df.empty or not cols:
+        return _empty_msg()
     d = df.sort_values("month")
     series = _styled_year_series_templates(cols)
     for s, col in zip(series, cols):
@@ -193,6 +202,7 @@ def render_monthly_lines_multi(df: pd.DataFrame, title: str, ylab: str, is_euro:
         tooltip["valueFormatter"] = EURO_JS
 
     option = {
+        "textStyle": FONT_CFG,
         "title": {"text": title, "left": "center", "top": 4, "textStyle": {"fontSize": 15, "fontWeight": "600", "color": "#1E293B"}},
         "tooltip": tooltip,
         "legend": {"show": True, "type": "scroll", "top": 34, "left": "center", "itemWidth": 18, "itemHeight": 8},
@@ -204,20 +214,16 @@ def render_monthly_lines_multi(df: pd.DataFrame, title: str, ylab: str, is_euro:
             "axisTick": {"alignWithLabel": True},
             "axisPointer": {"show": True, "type": "line", "lineStyle": {"color": "#94A3B8", "type": "dashed"}},
         },
-        "yAxis": {
-            "type": "value",
-            "name": ylab,
-            "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}},
-        },
+        "yAxis": {"type": "value", "name": ylab, "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}}},
         "series": series,
     }
     st_echarts(option, height="450px", key=key)
 
 
 def render_monthly_lines_by_clinic(df: pd.DataFrame, title: str, ylab: str, is_euro: bool, key: str):
-    if df.empty:
-        return
     cols = [c for c in df.columns if c.startswith("Año ")]
+    if df.empty or not cols:
+        return _empty_msg()
     clinics = sorted(df["clinic_name"].unique())
     templates = _styled_year_series_templates(cols)
 
@@ -237,6 +243,7 @@ def render_monthly_lines_by_clinic(df: pd.DataFrame, title: str, ylab: str, is_e
 
     option = {
         "baseOption": {
+            "textStyle": FONT_CFG,
             "timeline": {
                 "axisType": "category", "autoPlay": False, "data": clinics, "bottom": 8,
                 "lineStyle": {"color": "#CBD5E1"},
@@ -264,7 +271,7 @@ def render_monthly_lines_by_clinic(df: pd.DataFrame, title: str, ylab: str, is_e
 def render_pie(df: pd.DataFrame, name_col: str, val_col: str, title: str,
                key: str, rose: bool = False, radius=None, formatter: str = "{b} ({c}) \n {d}%"):
     if df.empty:
-        return
+        return _empty_msg()
     data = [{"name": str(r[name_col]), "value": round(float(r[val_col]), 2)} for _, r in df.iterrows()]
     series_cfg = {
         "type": "pie",
@@ -277,6 +284,7 @@ def render_pie(df: pd.DataFrame, name_col: str, val_col: str, title: str,
         series_cfg["radius"] = radius
 
     option = {
+        "textStyle": FONT_CFG,
         "color": PALETTE,
         "title": {"text": title, "left": "center"},
         "tooltip": {"trigger": "item"},
@@ -288,7 +296,7 @@ def render_pie(df: pd.DataFrame, name_col: str, val_col: str, title: str,
 def render_pie_timeline(df: pd.DataFrame, group_col: str, name_col: str, val_col: str,
                         title: str, key: str, rose: bool = False, radius=None, formatter: str = "{b} ({c}) \n {d}%"):
     if df.empty:
-        return
+        return _empty_msg()
     groups = sorted(df[group_col].unique())
     options = []
     for g in groups:
@@ -304,6 +312,7 @@ def render_pie_timeline(df: pd.DataFrame, group_col: str, name_col: str, val_col
 
     option = {
         "baseOption": {
+            "textStyle": FONT_CFG,
             "timeline": {"axisType": "category", "autoPlay": False, "data": [str(g) for g in groups], "bottom": 8},
             "color": PALETTE,
             "title": {"text": title, "left": "center"},
@@ -317,8 +326,9 @@ def render_pie_timeline(df: pd.DataFrame, group_col: str, name_col: str, val_col
 
 def render_simple_bar(df: pd.DataFrame, x_col: str, y_col: str, title: str, key: str):
     if df.empty:
-        return
+        return _empty_msg()
     option = {
+        "textStyle": FONT_CFG,
         "color": PALETTE,
         "title": {"text": title, "left": "center"},
         "tooltip": {"trigger": "axis"},
@@ -332,8 +342,11 @@ def render_simple_bar(df: pd.DataFrame, x_col: str, y_col: str, title: str, key:
 
 def render_bar_timeline(df: pd.DataFrame, group_col: str, x_col: str, y_col: str, title: str, key: str, groups_order=None):
     if df.empty:
-        return
-    groups = groups_order if groups_order else sorted(df[group_col].unique())
+        return _empty_msg()
+    present = set(df[group_col].dropna().unique())
+    groups = [g for g in groups_order if g in present] if groups_order else sorted(present)
+    if not groups:
+        return _empty_msg()
     x_cats = sorted(df[x_col].unique())
     options = []
     for g in groups:
@@ -343,6 +356,7 @@ def render_bar_timeline(df: pd.DataFrame, group_col: str, x_col: str, y_col: str
 
     option = {
         "baseOption": {
+            "textStyle": FONT_CFG,
             "timeline": {"axisType": "category", "autoPlay": False, "data": [str(g) for g in groups], "bottom": 8},
             "color": PALETTE,
             "title": {"text": title, "left": "center"},
@@ -358,9 +372,12 @@ def render_bar_timeline(df: pd.DataFrame, group_col: str, x_col: str, y_col: str
 
 
 def render_grouped_bar_timeline(df: pd.DataFrame, group_col: str, x_col: str, series_cols: list[str], title: str, key: str, groups_order=None):
-    if df.empty:
-        return
-    groups = groups_order if groups_order else sorted(df[group_col].unique())
+    if df.empty or not series_cols:
+        return _empty_msg()
+    present = set(df[group_col].dropna().unique())
+    groups = [g for g in groups_order if g in present] if groups_order else sorted(present)
+    if not groups:
+        return _empty_msg()
     x_cats = sorted(df[x_col].unique())
     options = []
     for g in groups:
@@ -373,6 +390,7 @@ def render_grouped_bar_timeline(df: pd.DataFrame, group_col: str, x_col: str, se
 
     option = {
         "baseOption": {
+            "textStyle": FONT_CFG,
             "timeline": {"axisType": "category", "autoPlay": False, "data": [str(g) for g in groups], "bottom": 8},
             "color": PALETTE,
             "title": {"text": title, "left": "center"},
@@ -381,7 +399,7 @@ def render_grouped_bar_timeline(df: pd.DataFrame, group_col: str, x_col: str, se
             "grid": {"top": 80, "bottom": 85, "left": 55, "right": 20, "containLabel": True},
             "xAxis": {"type": "category", "data": [str(x) for x in x_cats]},
             "yAxis": {"type": "value", "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}}},
-            "series": [{"name": col, "type": "bar"} for col in series_cols],
+            "series": [{"name": str(col), "type": "bar"} for col in series_cols],
         },
         "options": options,
     }
@@ -390,10 +408,13 @@ def render_grouped_bar_timeline(df: pd.DataFrame, group_col: str, x_col: str, se
 
 def render_period_compare_bar(cats: list[str], p1_vals: list[float], p2_vals: list[float],
                               title: str, ylab: str, is_euro: bool, key: str):
+    if not cats:
+        return _empty_msg()
     tooltip = {"trigger": "axis"}
     if is_euro:
         tooltip["valueFormatter"] = EURO_JS
     option = {
+        "textStyle": FONT_CFG,
         "color": PALETTE,
         "title": {"text": title, "left": "center"},
         "tooltip": tooltip,
@@ -413,7 +434,7 @@ def render_period_compare_bar(cats: list[str], p1_vals: list[float], p2_vals: li
 
 def render_stacked_total(df: pd.DataFrame, title: str, ylab: str, is_euro: bool, key: str):
     if df.empty:
-        return
+        return _empty_msg()
     d = df.groupby(["periodo", "referidor"], as_index=False)["valor"].sum()
     d["x"] = d["periodo"].map({1: "Periodo 1", 2: "Periodo 2"})
     piv = d.pivot(index="x", columns="referidor", values="valor").fillna(0)
@@ -424,6 +445,7 @@ def render_stacked_total(df: pd.DataFrame, title: str, ylab: str, is_euro: bool,
         tooltip["valueFormatter"] = EURO_JS
 
     option = {
+        "textStyle": FONT_CFG,
         "color": PALETTE,
         "title": {"text": title, "left": "center"},
         "tooltip": tooltip,
@@ -432,7 +454,7 @@ def render_stacked_total(df: pd.DataFrame, title: str, ylab: str, is_euro: bool,
         "xAxis": {"type": "category", "data": cats},
         "yAxis": {"type": "value", "name": ylab, "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}}},
         "series": [
-            {"name": col, "type": "bar", "stack": "stack1",
+            {"name": str(col), "type": "bar", "stack": "stack1",
              "data": [round(float(v), 2) for v in piv[col].tolist()],
              "label": {"show": True, "position": "inside"}}
             for col in piv.columns
@@ -443,7 +465,7 @@ def render_stacked_total(df: pd.DataFrame, title: str, ylab: str, is_euro: bool,
 
 def render_stacked_clinic_timeline(df: pd.DataFrame, title: str, ylab: str, is_euro: bool, key: str):
     if df.empty:
-        return
+        return _empty_msg()
     d = df.copy()
     d["x"] = d["periodo"].map({1: "Periodo 1", 2: "Periodo 2"})
     clinics = sorted(d["clinic_name"].unique())
@@ -466,6 +488,7 @@ def render_stacked_clinic_timeline(df: pd.DataFrame, title: str, ylab: str, is_e
 
     option = {
         "baseOption": {
+            "textStyle": FONT_CFG,
             "timeline": {"axisType": "category", "autoPlay": False, "data": clinics, "bottom": 8},
             "color": PALETTE,
             "title": {"text": title, "left": "center"},
@@ -474,7 +497,7 @@ def render_stacked_clinic_timeline(df: pd.DataFrame, title: str, ylab: str, is_e
             "grid": {"top": 80, "bottom": 85, "left": 60, "right": 25, "containLabel": True},
             "xAxis": {"type": "category", "data": cats},
             "yAxis": {"type": "value", "name": ylab, "splitLine": {"lineStyle": {"type": "dashed", "color": "#E2E8F0"}}},
-            "series": [{"name": r, "type": "bar", "stack": "stack1", "label": {"show": True, "position": "inside"}} for r in refs],
+            "series": [{"name": str(r), "type": "bar", "stack": "stack1", "label": {"show": True, "position": "inside"}} for r in refs],
         },
         "options": options,
     }
@@ -483,7 +506,7 @@ def render_stacked_clinic_timeline(df: pd.DataFrame, title: str, ylab: str, is_e
 
 def render_campaign_chart(df: pd.DataFrame, title: str, key: str):
     if df.empty:
-        return
+        return _empty_msg()
     d = df.sort_values("Fecha")
     fechas = sorted(d["Fecha"].unique())
     years = sorted(d["Año"].unique())
@@ -498,6 +521,7 @@ def render_campaign_chart(df: pd.DataFrame, title: str, key: str):
         })
 
     option = {
+        "textStyle": FONT_CFG,
         "color": PALETTE,
         "title": {"text": title, "left": "center", "top": 4, "textStyle": {"fontSize": 14, "color": "#1E293B"}},
         "tooltip": {"trigger": "axis", "backgroundColor": "rgba(255,255,255,0.96)", "borderColor": "#E2E8F0"},

@@ -1,4 +1,3 @@
-import os
 import threading
 from datetime import date, datetime
 import pandas as pd
@@ -9,6 +8,8 @@ from data_pipeline import (
     DIAS_ES,
     FORCE_COOLDOWN_SEC,
     fetch_and_prepare_data,
+    get_api_headers,
+    get_secret,
     load_dashboard_cache,
 )
 from charts import (
@@ -28,11 +29,15 @@ from charts import (
     render_stacked_total,
 )
 
-cur_year = date.today().year
+today = date.today()
+cur_year = today.year
 year_span = f"2018-{cur_year}"
 ytd_start = date(cur_year, 1, 1)
 prev_start = date(cur_year - 1, 1, 1)
-prev_end = date.today().replace(year=cur_year - 1)
+try:
+    prev_end = today.replace(year=cur_year - 1)
+except ValueError:
+    prev_end = today.replace(year=cur_year - 1, day=28)
 
 st.set_page_config(
     page_title=f"Cuadro de Mando Clínicas | {year_span}",
@@ -57,7 +62,6 @@ html, body, [class*="css"] {
   color: #0F172A;
 }
 
-/* 隐藏 Streamlit 默认多余控件 */
 #MainMenu, footer, .stDeployButton, [data-testid="stDecoration"] {
   display: none !important;
 }
@@ -71,7 +75,6 @@ html, body, [class*="css"] {
   max-width: 1480px;
 }
 
-/* 顶部品牌栏 */
 .exec-header {
   background-color: #1B4965;
   color: #FFFFFF;
@@ -96,7 +99,6 @@ html, body, [class*="css"] {
   margin-top: 3px;
 }
 
-/* 状态指示器（纯 CSS 圆点） */
 .status-badge {
   display: inline-flex;
   align-items: center;
@@ -119,7 +121,6 @@ html, body, [class*="css"] {
 .dot-sync { background-color: #FBBF24; }
 .dot-err { background-color: #F87171; }
 
-/* 卡片容器统一样式 */
 [data-testid="stVerticalBlockBorderWrapper"] {
   background-color: #FFFFFF;
   border: 1px solid #E2E8F0 !important;
@@ -128,7 +129,6 @@ html, body, [class*="css"] {
   padding: 1rem 1.25rem !important;
 }
 
-/* KPI 卡片样式 */
 .kpi-card {
   background-color: #FFFFFF;
   border: 1px solid #E2E8F0;
@@ -165,7 +165,6 @@ html, body, [class*="css"] {
 .delta-neg { background-color: #FEF2F2; color: #B91C1C; }
 .delta-neu { background-color: #F1F5F9; color: #475569; }
 
-/* 导航 Tabs 精致下划线风格 */
 [data-baseweb="tab-list"] {
   gap: 1.6rem;
   border-bottom: 1px solid #CBD5E1;
@@ -187,7 +186,6 @@ html, body, [class*="css"] {
   height: 2.5px !important;
 }
 
-/* 按钮精细化 */
 .stButton > button {
   border-radius: 8px;
   font-weight: 500;
@@ -248,12 +246,18 @@ def trigger_background_sync(force: bool = False) -> str:
             if secs < FORCE_COOLDOWN_SEC:
                 return f"cooldown:{int(FORCE_COOLDOWN_SEC - secs)}"
 
+        try:
+            headers = get_api_headers()
+        except Exception as e:
+            state["last_error"] = str(e)
+            return "config_error"
+
         state["is_syncing"] = True
         state["last_error"] = None
 
     def _worker():
         try:
-            new_data = fetch_and_prepare_data()
+            new_data = fetch_and_prepare_data(headers=headers)
             with state["lock"]:
                 state["data"] = new_data
                 state["last_updated"] = datetime.now()
@@ -269,7 +273,7 @@ def trigger_background_sync(force: bool = False) -> str:
 
 
 def check_password() -> bool:
-    app_pwd = os.environ.get("APP_PASSWORD", "")
+    app_pwd = get_secret("APP_PASSWORD")
     if not app_pwd or st.session_state.get("authenticated"):
         return True
 
@@ -309,6 +313,12 @@ def render_kpi_card(label: str, value: str, delta_text: str, tone: str = "neu"):
     st.markdown(html, unsafe_allow_html=True)
 
 
+def filter_by_date(df: pd.DataFrame, date_col: str, start_d: date, end_d: date) -> pd.DataFrame:
+    if df is None or df.empty:
+        return df
+    return df[df[date_col].notna() & (df[date_col] >= start_d) & (df[date_col] <= end_d)]
+
+
 # ============================================================================
 # 初始化或后台静默续期
 # ============================================================================
@@ -322,11 +332,14 @@ else:
         st.caption("Descargando datos históricos desde Klinikare por primera vez. Las próximas cargas serán instantáneas.")
         prog = st.progress(0.0, text="Conectando con el servidor...")
         try:
+            headers = get_api_headers()
             res = fetch_and_prepare_data(
-                progress_cb=lambda msg, val: prog.progress(min(max(val, 0.0), 1.0), text=msg)
+                progress_cb=lambda msg, val: prog.progress(min(max(val, 0.0), 1.0), text=msg),
+                headers=headers,
             )
-            state["data"] = res
-            state["last_updated"] = datetime.now()
+            with state["lock"]:
+                state["data"] = res
+                state["last_updated"] = datetime.now()
             st.rerun()
         except Exception as e:
             st.error(f"Error al inicializar datos: {e}")
@@ -487,8 +500,8 @@ with tabs[3]:
 
 # -------------------- 5. Comparativa de Periodos --------------------
 def compare_sum_df(df: pd.DataFrame, date_col: str, val_col: str, r1: tuple, r2: tuple) -> pd.DataFrame:
-    d1 = df[(df[date_col] >= r1[0]) & (df[date_col] <= r1[1])].groupby("clinic_name", as_index=False)[val_col].sum().rename(columns={val_col: "Periodo1"})
-    d2 = df[(df[date_col] >= r2[0]) & (df[date_col] <= r2[1])].groupby("clinic_name", as_index=False)[val_col].sum().rename(columns={val_col: "Periodo2"})
+    d1 = filter_by_date(df, date_col, r1[0], r1[1]).groupby("clinic_name", as_index=False)[val_col].sum().rename(columns={val_col: "Periodo1"})
+    d2 = filter_by_date(df, date_col, r2[0], r2[1]).groupby("clinic_name", as_index=False)[val_col].sum().rename(columns={val_col: "Periodo2"})
     m = pd.merge(d1, d2, on="clinic_name", how="outer").fillna(0)
     return m.sort_values("clinic_name")
 
@@ -502,7 +515,7 @@ with tabs[4]:
             with st.container(border=True):
                 st.markdown('<div class="section-caption">Parámetros de Comparativa</div>', unsafe_allow_html=True)
                 r1 = st.date_input("Periodo 1:", value=(prev_start, prev_end), key="pv_r1")
-                r2 = st.date_input("Periodo 2:", value=(ytd_start, date.today()), key="pv_r2")
+                r2 = st.date_input("Periodo 2:", value=(ytd_start, today), key="pv_r2")
         if len(r1) == 2 and len(r2) == 2:
             res = compare_sum_df(ds["primera_calendario"], "created_at", "n", r1, r2)
             with col_c:
@@ -522,7 +535,7 @@ with tabs[4]:
             with st.container(border=True):
                 st.markdown('<div class="section-caption">Parámetros de Comparativa</div>', unsafe_allow_html=True)
                 r3 = st.date_input("Periodo 1:", value=(prev_start, prev_end), key="f_r1")
-                r4 = st.date_input("Periodo 2:", value=(ytd_start, date.today()), key="f_r2")
+                r4 = st.date_input("Periodo 2:", value=(ytd_start, today), key="f_r2")
         if len(r3) == 2 and len(r4) == 2:
             res = compare_sum_df(ds["ingresos_calendario"], "effective_date", "Facturado", r3, r4)
             with col_c:
@@ -542,12 +555,12 @@ with tabs[4]:
             with st.container(border=True):
                 st.markdown('<div class="section-caption">Parámetros de Comparativa</div>', unsafe_allow_html=True)
                 pr1 = st.date_input("Periodo 1:", value=(prev_start, prev_end), key="pvref_r1")
-                pr2 = st.date_input("Periodo 2:", value=(ytd_start, date.today()), key="pvref_r2")
+                pr2 = st.date_input("Periodo 2:", value=(ytd_start, today), key="pvref_r2")
         if len(pr1) == 2 and len(pr2) == 2:
             df_ref = ds["pacientes_referidor"]
-            d1 = df_ref[(df_ref["date"] >= pr1[0]) & (df_ref["date"] <= pr1[1])][["clinic_name", "referidor", "n"]].rename(columns={"n": "valor"})
+            d1 = filter_by_date(df_ref, "date", pr1[0], pr1[1])[["clinic_name", "referidor", "n"]].rename(columns={"n": "valor"})
             d1["periodo"] = 1
-            d2 = df_ref[(df_ref["date"] >= pr2[0]) & (df_ref["date"] <= pr2[1])][["clinic_name", "referidor", "n"]].rename(columns={"n": "valor"})
+            d2 = filter_by_date(df_ref, "date", pr2[0], pr2[1])[["clinic_name", "referidor", "n"]].rename(columns={"n": "valor"})
             d2["periodo"] = 2
             comb = pd.concat([d1, d2], ignore_index=True)
             with col_c:
@@ -565,12 +578,12 @@ with tabs[4]:
             with st.container(border=True):
                 st.markdown('<div class="section-caption">Parámetros de Comparativa</div>', unsafe_allow_html=True)
                 fr1 = st.date_input("Periodo 1:", value=(prev_start, prev_end), key="fref_r1")
-                fr2 = st.date_input("Periodo 2:", value=(ytd_start, date.today()), key="fref_r2")
+                fr2 = st.date_input("Periodo 2:", value=(ytd_start, today), key="fref_r2")
         if len(fr1) == 2 and len(fr2) == 2:
             df_fref = ds["facturacion_referidor"]
-            d1 = df_fref[(df_fref["date"] >= fr1[0]) & (df_fref["date"] <= fr1[1])][["clinic_name", "referidor", "amount"]].rename(columns={"amount": "valor"})
+            d1 = filter_by_date(df_fref, "date", fr1[0], fr1[1])[["clinic_name", "referidor", "amount"]].rename(columns={"amount": "valor"})
             d1["periodo"] = 1
-            d2 = df_fref[(df_fref["date"] >= fr2[0]) & (df_fref["date"] <= fr2[1])][["clinic_name", "referidor", "amount"]].rename(columns={"amount": "valor"})
+            d2 = filter_by_date(df_fref, "date", fr2[0], fr2[1])[["clinic_name", "referidor", "amount"]].rename(columns={"amount": "valor"})
             d2["periodo"] = 2
             comb = pd.concat([d1, d2], ignore_index=True)
             with col_c:
@@ -592,10 +605,9 @@ with tabs[5]:
         with col_f:
             with st.container(border=True):
                 st.markdown('<div class="section-caption">Filtro de Periodo</div>', unsafe_allow_html=True)
-                dr5 = st.date_input("Seleccionar Periodo:", value=(ytd_start, date.today()), key="ref_r5")
+                dr5 = st.date_input("Seleccionar Periodo:", value=(ytd_start, today), key="ref_r5")
         if len(dr5) == 2:
-            sub = ds["pacientes_referidor"]
-            sub = sub[(sub["date"] >= dr5[0]) & (sub["date"] <= dr5[1])]
+            sub = filter_by_date(ds["pacientes_referidor"], "date", dr5[0], dr5[1])
             with col_c:
                 c1, c2 = st.columns(2)
                 with c1:
@@ -627,10 +639,9 @@ with tabs[5]:
         with col_f:
             with st.container(border=True):
                 st.markdown('<div class="section-caption">Filtro de Periodo</div>', unsafe_allow_html=True)
-                dr6 = st.date_input("Seleccionar Periodo:", value=(ytd_start, date.today()), key="ref_r6")
+                dr6 = st.date_input("Seleccionar Periodo:", value=(ytd_start, today), key="ref_r6")
         if len(dr6) == 2:
-            sub = ds["facturacion_tipo_paciente"]
-            sub = sub[(sub["effective_date"] >= dr6[0]) & (sub["effective_date"] <= dr6[1])]
+            sub = filter_by_date(ds["facturacion_tipo_paciente"], "effective_date", dr6[0], dr6[1])
             with col_c:
                 c1, c2 = st.columns(2)
                 with c1:

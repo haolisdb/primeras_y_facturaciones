@@ -1,5 +1,7 @@
 import asyncio
+import concurrent.futures
 import os
+import pickle
 import time
 from datetime import date, datetime, timedelta
 from typing import Callable, Optional
@@ -12,13 +14,19 @@ BASE_URL = "https://klinikare.com/api/v1/gestiona"
 CACHE_TTL_HOURS = 2
 FORCE_COOLDOWN_SEC = 15
 
+CACHE_DIR = os.environ.get("CACHE_DIR", "cache")
+PATIENTS_SNAP_PATH = os.path.join(CACHE_DIR, "history_patients.parquet")
+DASHBOARD_CACHE_PATH = os.path.join(CACHE_DIR, "dashboard_cache.pkl")
+
 PALETTE = [
     "#1B4965", "#2A9D8F", "#E76F51", "#E9C46A",
     "#5FA8D3", "#7209B7", "#F4A261", "#457B9D", "#264653"
 ]
 
-MONTHS_ES = ["Ene", "Feb", "Mar", "Abr", "May", "Jun",
-             "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"]
+MONTHS_ES = [
+    "Ene", "Feb", "Mar", "Abr", "May", "Jun",
+    "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"
+]
 
 DIAS_ES = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
 
@@ -35,12 +43,25 @@ PATIENT_COLS = [
 ]
 
 
+def get_secret(key: str, default: str = "") -> str:
+    val = os.environ.get(key, "")
+    if val:
+        return val
+    try:
+        import streamlit as st
+        if key in st.secrets:
+            return str(st.secrets[key])
+    except Exception:
+        pass
+    return default
+
+
 def get_api_headers() -> dict:
-    kkey = os.environ.get("KLINIKARE_ACCESS_KEY", "")
-    ksecr = os.environ.get("KLINIKARE_SECRET_KEY", "")
+    kkey = get_secret("KLINIKARE_ACCESS_KEY")
+    ksecr = get_secret("KLINIKARE_SECRET_KEY")
     if not kkey or not ksecr:
         raise RuntimeError(
-            "Faltan las credenciales KLINIKARE_ACCESS_KEY / KLINIKARE_SECRET_KEY en las variables de entorno."
+            "Faltan KLINIKARE_ACCESS_KEY / KLINIKARE_SECRET_KEY en Secrets o variables de entorno."
         )
     return {
         "X-ACCESS-KEY": kkey,
@@ -53,12 +74,12 @@ def get_api_headers() -> dict:
 def map_clinic(clinic_id: Optional[str], fallback: Optional[str]) -> str:
     if clinic_id in CLINIC_MAP:
         return CLINIC_MAP[clinic_id]
-    return fallback if pd.notna(fallback) and fallback else "DESCONOCIDA"
+    return fallback if pd.notna(fallback) and str(fallback).strip() else "DESCONOCIDA"
 
 
 def ref_map(series: pd.Series) -> pd.Series:
     s = series.fillna("OTROS").astype(str).str.strip()
-    s = s.replace("", "OTROS")
+    s = s.replace({"": "OTROS", "<NA>": "OTROS", "None": "OTROS", "nan": "OTROS"})
     mapping = {
         "SITIO WEB": "INTERNET",
         "SITIOWEB": "INTERNET",
@@ -78,12 +99,12 @@ def ref_map(series: pd.Series) -> pd.Series:
 
 def trim_patients(df: pd.DataFrame) -> pd.DataFrame:
     if df is None or df.empty:
-        return pd.DataFrame(columns=PATIENT_COLS)
+        return pd.DataFrame({c: pd.Series(dtype="string") for c in PATIENT_COLS})
     out = df.copy()
     for col in PATIENT_COLS:
         if col not in out.columns:
-            out[col] = None
-    return out[PATIENT_COLS]
+            out[col] = pd.NA
+    return out[PATIENT_COLS].astype("string")
 
 
 def parse_api_json(payload: dict) -> pd.DataFrame:
@@ -165,38 +186,71 @@ async def paced_wave_fetch(
     return results  # type: ignore
 
 
+def _run_coro_safe(coro):
+    try:
+        asyncio.get_running_loop()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
+            return ex.submit(asyncio.run, coro).result()
+    except RuntimeError:
+        return asyncio.run(coro)
+
+
 def load_history_snapshot() -> tuple[pd.DataFrame, date]:
     start_all = date(2018, 1, 1)
     end_all = date.today()
-    hist_df = pd.DataFrame(columns=PATIENT_COLS)
+    hist_df = trim_patients(pd.DataFrame())
 
-    if os.path.exists("history_patients.parquet"):
+    if os.path.exists(PATIENTS_SNAP_PATH):
         try:
-            snap = pd.read_parquet("history_patients.parquet")
-            hist_df = trim_patients(snap)
-            if not hist_df.empty and "created_at" in hist_df.columns:
-                max_dt = pd.to_datetime(hist_df["created_at"], errors="coerce").max()
-                if pd.notna(max_dt):
-                    start_all = min(max_dt.date() - timedelta(days=7), end_all)
+            hist_df = trim_patients(pd.read_parquet(PATIENTS_SNAP_PATH))
+        except Exception:
+            pass
+    elif os.path.exists("history_patients.parquet"):
+        try:
+            hist_df = trim_patients(pd.read_parquet("history_patients.parquet"))
         except Exception:
             pass
     elif os.path.exists("history_patients.rds"):
         try:
             import pyreadr
             rds = pyreadr.read_r("history_patients.rds")
-            # 支持列表或单表
-            if "data" in rds:
-                hist_df = trim_patients(rds["data"])
-            elif len(rds) > 0:
-                hist_df = trim_patients(next(iter(rds.values())))
-            if not hist_df.empty and "created_at" in hist_df.columns:
-                max_dt = pd.to_datetime(hist_df["created_at"], errors="coerce").max()
-                if pd.notna(max_dt):
-                    start_all = min(max_dt.date() - timedelta(days=7), end_all)
+            raw = rds["data"] if "data" in rds else next(iter(rds.values()))
+            hist_df = trim_patients(raw)
         except Exception:
             pass
 
+    if not hist_df.empty and "created_at" in hist_df.columns:
+        max_dt = pd.to_datetime(hist_df["created_at"], errors="coerce").max()
+        if pd.notna(max_dt):
+            start_all = min(max_dt.date() - timedelta(days=7), end_all)
+
     return hist_df, start_all
+
+
+def save_patients_snapshot(patients_df: pd.DataFrame):
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    tmp_path = PATIENTS_SNAP_PATH + ".tmp"
+    trim_patients(patients_df).to_parquet(tmp_path, index=False)
+    os.replace(tmp_path, PATIENTS_SNAP_PATH)
+
+
+def save_dashboard_cache(payload: dict):
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    tmp_path = DASHBOARD_CACHE_PATH + ".tmp"
+    bundle = {"updated_at": datetime.now(), "data": payload}
+    with open(tmp_path, "wb") as f:
+        pickle.dump(bundle, f, protocol=pickle.HIGHEST_PROTOCOL)
+    os.replace(tmp_path, DASHBOARD_CACHE_PATH)
+
+
+def load_dashboard_cache() -> Optional[dict]:
+    if not os.path.exists(DASHBOARD_CACHE_PATH):
+        return None
+    try:
+        with open(DASHBOARD_CACHE_PATH, "rb") as f:
+            return pickle.load(f)
+    except Exception:
+        return None
 
 
 def build_date_ranges(start_all: date, end_all: date) -> list[tuple[date, date]]:
@@ -266,12 +320,17 @@ def monthly_pivot_by_clinic(
     return out.sort_values(["clinic_name", "month"]).reset_index(drop=True)
 
 
-def fetch_and_prepare_data(progress_cb: Optional[Callable[[str, float], None]] = None) -> dict:
+def fetch_and_prepare_data(
+    progress_cb: Optional[Callable[[str, float], None]] = None,
+    headers: Optional[dict] = None,
+) -> dict:
     def step(msg: str, val: float):
         if progress_cb:
             progress_cb(msg, val)
 
-    headers = get_api_headers()
+    if headers is None:
+        headers = get_api_headers()
+
     hist_patients, start_all = load_history_snapshot()
     end_all = date.today()
 
@@ -293,12 +352,12 @@ def fetch_and_prepare_data(progress_cb: Optional[Callable[[str, float], None]] =
         {"type": "clinics", "endpoint": "/clinics", "query": {}, "label": "Clínicas"},
     ]
 
-    step(f"Consultando API de forma controlada ({len(all_specs)} peticiones, máx. 2/oleada)...", 0.18)
+    step(f"Consultando API ({len(all_specs)} peticiones, máx. 2/oleada)...", 0.18)
 
     def _on_step(done_n: int, total_n: int, lbl: str):
         step(f"Descargando [{done_n}/{total_n}]: {lbl}", 0.18 + 0.62 * (done_n / total_n))
 
-    raw_list = asyncio.run(
+    raw_list = _run_coro_safe(
         paced_wave_fetch(all_specs, headers=headers, batch_size=2, wave_interval=1.2, on_step=_on_step)
     )
 
@@ -306,7 +365,7 @@ def fetch_and_prepare_data(progress_cb: Optional[Callable[[str, float], None]] =
 
     n_pat = len(patient_specs)
     recent_parts = [trim_patients(parse_api_json(raw_list[i])) for i in range(n_pat)]
-    recent_patients = pd.concat(recent_parts, ignore_index=True) if recent_parts else pd.DataFrame(columns=PATIENT_COLS)
+    recent_patients = pd.concat(recent_parts, ignore_index=True) if recent_parts else trim_patients(pd.DataFrame())
 
     patients = pd.concat([recent_patients, hist_patients], ignore_index=True)
     if not patients.empty:
@@ -315,11 +374,15 @@ def fetch_and_prepare_data(progress_cb: Optional[Callable[[str, float], None]] =
     payments = parse_api_json(raw_list[n_pat])
     clinics = parse_api_json(raw_list[n_pat + 1])
 
-    clinic_lookup = clinics[["id", "name"]].rename(columns={"id": "clinic_id", "name": "clinic_name_raw"}) if not clinics.empty else pd.DataFrame(columns=["clinic_id", "clinic_name_raw"])
+    if clinics.empty:
+        clinic_lookup = pd.DataFrame(columns=["clinic_id", "clinic_name_raw"])
+    else:
+        clinic_lookup = clinics[["id", "name"]].rename(columns={"id": "clinic_id", "name": "clinic_name_raw"})
+        clinic_lookup["clinic_id"] = clinic_lookup["clinic_id"].astype("string")
 
     # Pacientes
     pacientes = pd.DataFrame({
-        "patient_id": patients["id"],
+        "patient_id": patients["id"].astype("string"),
         "first_name": patients["first_name"],
         "last_name": patients["last_name"],
         "history_number": patients["history_number"],
@@ -327,22 +390,25 @@ def fetch_and_prepare_data(progress_cb: Optional[Callable[[str, float], None]] =
         "main_phone": patients["main_phone"],
         "email": patients["email"],
         "created_at": pd.to_datetime(patients["created_at"], errors="coerce"),
-        "clinic_id": patients["clinic"],
+        "clinic_id": patients["clinic"].astype("string"),
         "referidor": patients["referrer.name"],
     }).merge(clinic_lookup, on="clinic_id", how="left")
     pacientes["clinic_name"] = [map_clinic(cid, fb) for cid, fb in zip(pacientes["clinic_id"], pacientes["clinic_name_raw"])]
 
     # Ingresos
-    ingresos = pd.DataFrame({
-        "id": payments["id"],
-        "patient_id": payments["patient_id"],
-        "created_at": payments["created_at"],
-        "effective_date": pd.to_datetime(payments["effective_date"], errors="coerce").dt.date,
-        "amount": pd.to_numeric(payments["amount"], errors="coerce"),
-        "clinic_id": payments["clinic_id"],
-        "state": payments["state"],
-    }).merge(clinic_lookup, on="clinic_id", how="left")
-    ingresos["clinic_name"] = [map_clinic(cid, fb) for cid, fb in zip(ingresos["clinic_id"], ingresos["clinic_name_raw"])]
+    if payments.empty:
+        ingresos = pd.DataFrame(columns=["id", "patient_id", "created_at", "effective_date", "amount", "clinic_id", "state", "clinic_name"])
+    else:
+        ingresos = pd.DataFrame({
+            "id": payments["id"].astype("string"),
+            "patient_id": payments["patient_id"].astype("string"),
+            "created_at": payments["created_at"],
+            "effective_date": pd.to_datetime(payments["effective_date"], errors="coerce").dt.date,
+            "amount": pd.to_numeric(payments["amount"], errors="coerce"),
+            "clinic_id": payments["clinic_id"].astype("string"),
+            "state": payments["state"].astype("string"),
+        }).merge(clinic_lookup, on="clinic_id", how="left")
+        ingresos["clinic_name"] = [map_clinic(cid, fb) for cid, fb in zip(ingresos["clinic_id"], ingresos["clinic_name_raw"])]
 
     cutoff_2018 = date(2018, 1, 1)
     pacientes["created_date"] = pacientes["created_at"].dt.date
@@ -367,10 +433,11 @@ def fetch_and_prepare_data(progress_cb: Optional[Callable[[str, float], None]] =
     pat_ref_type = patients[["id", "first_name", "last_name", "patient_referrer.first_name"]].rename(
         columns={"id": "patient_id"}
     )
+    pat_ref_type["patient_id"] = pat_ref_type["patient_id"].astype("string")
     facturacion_tipo_paciente = ingresos_2018.merge(pat_ref_type, on="patient_id", how="left")
     facturacion_tipo_paciente["patient_referrer.first_name"] = facturacion_tipo_paciente[
         "patient_referrer.first_name"
-    ].apply(lambda x: x if x in ("UCAM", "O2", "LINEA DE PAGO") else "SDB")
+    ].apply(lambda x: str(x) if pd.notna(x) and str(x) in ("UCAM", "O2", "LINEA DE PAGO") else "SDB")
 
     # Calendarios diarios
     ingresos_calendario = (
@@ -391,7 +458,7 @@ def fetch_and_prepare_data(progress_cb: Optional[Callable[[str, float], None]] =
 
     # Frecuencia (>= 2020)
     pv_freq = pacientes[pacientes["created_at"] >= pd.Timestamp("2020-01-01")].copy()
-    pv_freq["wday_idx"] = pv_freq["created_at"].dt.dayofweek  # 0=Mon .. 6=Sun
+    pv_freq["wday_idx"] = pv_freq["created_at"].dt.dayofweek
     pv_freq["weekdays"] = pd.Categorical(
         pv_freq["wday_idx"].map(lambda i: DIAS_ES[i]), categories=DIAS_ES, ordered=True
     )
@@ -415,13 +482,16 @@ def fetch_and_prepare_data(progress_cb: Optional[Callable[[str, float], None]] =
         .size()
         .rename(columns={"size": "Primeras"})
     )
-    weekday_horas_c_df = (
-        pv_freq.groupby(["weekday", "hour", "clinic_name"], observed=False, as_index=False)
-        .size()
-        .pivot(index=["weekday", "hour"], columns="clinic_name", values="size")
-        .fillna(0)
-        .reset_index()
-    )
+    if pv_freq.empty:
+        weekday_horas_c_df = pd.DataFrame(columns=["weekday", "hour"])
+    else:
+        weekday_horas_c_df = (
+            pv_freq.groupby(["weekday", "hour", "clinic_name"], observed=False, as_index=False)
+            .size()
+            .pivot(index=["weekday", "hour"], columns="clinic_name", values="size")
+            .fillna(0)
+            .reset_index()
+        )
 
     # Referidores y campañas
     pacientes_referidor = pacientes.copy()
@@ -435,24 +505,31 @@ def fetch_and_prepare_data(progress_cb: Optional[Callable[[str, float], None]] =
 
     camp_mask = pacientes_referidor["referidor"].isin(["FACEBOOK ADS", "INTERNET", "TIKTOK"])
     camp_base = pacientes_referidor[camp_mask].copy()
-    camp_dt = pd.to_datetime(camp_base["date"])
-    camp_base["Año"] = camp_dt.dt.year
-    camp_base["Mes"] = camp_dt.dt.month
-    camp_base = camp_base[camp_base["Año"] >= 2020]
+    if camp_base.empty:
+        eficiente_campana_ano = pd.DataFrame(columns=["Año", "Mes", "n", "Fecha"])
+        eficiente_campana_ano_clinica = pd.DataFrame(columns=["Año", "Mes", "name", "n", "Fecha"])
+    else:
+        camp_dt = pd.to_datetime(camp_base["date"])
+        camp_base["Año"] = camp_dt.dt.year
+        camp_base["Mes"] = camp_dt.dt.month
+        camp_base = camp_base[camp_base["Año"] >= 2020]
 
-    eficiente_campana_ano = camp_base.groupby(["Año", "Mes"], as_index=False)["n"].sum()
-    eficiente_campana_ano["Fecha"] = [f"{y}-{m:02d}" for y, m in zip(eficiente_campana_ano["Año"], eficiente_campana_ano["Mes"])]
+        eficiente_campana_ano = camp_base.groupby(["Año", "Mes"], as_index=False)["n"].sum()
+        eficiente_campana_ano["Fecha"] = [
+            f"{y}-{m:02d}" for y, m in zip(eficiente_campana_ano["Año"], eficiente_campana_ano["Mes"])
+        ]
 
-    eficiente_campana_ano_clinica = (
-        camp_base.groupby(["Año", "Mes", "clinic_name"], as_index=False)["n"]
-        .sum()
-        .rename(columns={"clinic_name": "name"})
-    )
-    eficiente_campana_ano_clinica["Fecha"] = [
-        f"{y}-{m:02d}" for y, m in zip(eficiente_campana_ano_clinica["Año"], eficiente_campana_ano_clinica["Mes"])
-    ]
+        eficiente_campana_ano_clinica = (
+            camp_base.groupby(["Año", "Mes", "clinic_name"], as_index=False)["n"]
+            .sum()
+            .rename(columns={"clinic_name": "name"})
+        )
+        eficiente_campana_ano_clinica["Fecha"] = [
+            f"{y}-{m:02d}" for y, m in zip(eficiente_campana_ano_clinica["Año"], eficiente_campana_ano_clinica["Mes"])
+        ]
 
     pat_ref_name = patients[["id", "referrer.name"]].rename(columns={"id": "patient_id"})
+    pat_ref_name["patient_id"] = pat_ref_name["patient_id"].astype("string")
     facturacion_referidor = ingresos_2018.merge(pat_ref_name, on="patient_id", how="left")
     facturacion_referidor["date"] = facturacion_referidor["effective_date"]
     facturacion_referidor["referidor"] = ref_map(facturacion_referidor["referrer.name"])
@@ -461,9 +538,7 @@ def fetch_and_prepare_data(progress_cb: Optional[Callable[[str, float], None]] =
         .sum()
     )
 
-    step("¡Datos listos!", 1.0)
-
-    return {
+    result_dict = {
         "ingresos_calendario": ingresos_calendario,
         "primera_calendario": primera_calendario,
         "primera_fact_cal": primera_fact_cal,
@@ -489,3 +564,10 @@ def fetch_and_prepare_data(progress_cb: Optional[Callable[[str, float], None]] =
         "facturacion_referidor": facturacion_referidor,
         "facturacion_tipo_paciente": facturacion_tipo_paciente,
     }
+
+    # 自动保存增量快照和聚合缓存
+    save_patients_snapshot(patients)
+    save_dashboard_cache(result_dict)
+
+    step("Datos actualizados.", 1.0)
+    return result_dict
