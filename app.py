@@ -522,7 +522,7 @@ else:
 
 
 # ============================================================================
-# 顶部企业级标题栏 + 马德里时间 + 局部自动刷新
+# 顶部企业级标题栏 + 马德里时间 + 局部自动刷新（所有用户均可手动刷新）
 # ============================================================================
 if state["is_syncing"]:
     st.session_state["was_syncing"] = True
@@ -565,17 +565,11 @@ def render_header_bar():
         if auth_enabled else ""
     )
 
-    if is_full_access() and auth_enabled:
+    if auth_enabled:
         h_left, h_btn1, h_btn2 = st.columns([5.2, 1.1, 0.9], vertical_alignment="center")
-    elif is_full_access():
+    else:
         h_left, h_btn1 = st.columns([5.8, 1.2], vertical_alignment="center")
         h_btn2 = None
-    elif auth_enabled:
-        h_left, h_btn2 = st.columns([6.0, 1.0], vertical_alignment="center")
-        h_btn1 = None
-    else:
-        h_left = st.container()
-        h_btn1 = h_btn2 = None
 
     with h_left:
         st.markdown(
@@ -592,16 +586,15 @@ def render_header_bar():
             unsafe_allow_html=True,
         )
 
-    if h_btn1 is not None:
-        with h_btn1:
-            if st.button("Actualizar datos", use_container_width=True, disabled=is_syncing):
-                res_flag = trigger_background_sync(force=True)
-                if res_flag.startswith("cooldown:"):
-                    st.toast(f"Datos recientes. Espera {res_flag.split(':')[1]} s antes de actualizar de nuevo.")
-                elif res_flag == "started":
-                    st.session_state["was_syncing"] = True
-                    st.toast("Actualización incremental iniciada en segundo plano.")
-                    st.rerun()
+    with h_btn1:
+        if st.button("Actualizar datos", use_container_width=True, disabled=is_syncing):
+            res_flag = trigger_background_sync(force=True)
+            if res_flag.startswith("cooldown:"):
+                st.toast(f"Datos recientes. Espera {res_flag.split(':')[1]} s antes de actualizar de nuevo.")
+            elif res_flag == "started":
+                st.session_state["was_syncing"] = True
+                st.toast("Actualización incremental iniciada en segundo plano.")
+                st.rerun()
 
     if h_btn2 is not None:
         with h_btn2:
@@ -616,8 +609,11 @@ render_header_bar()
 if st.session_state.pop("sync_just_done", False):
     st.toast("Datos actualizados correctamente.")
 
-if state["last_error"] and is_full_access():
-    st.warning(f"Detalle del error de sincronización: {state['last_error']}")
+if state["last_error"]:
+    if is_full_access():
+        st.warning(f"Detalle del error de sincronización: {state['last_error']}")
+    else:
+        st.warning("No se pudo completar la sincronización. Contacta con el administrador.")
 
 ds = state["data"]
 
